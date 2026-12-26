@@ -23,13 +23,30 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Detect Latest Version & Decode Fixed Keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.MERIDIAN_KEYSTORE_BASE64 }}
+        run: |
+          PROJ_DIR=$(find . -maxdepth 2 -type d -name "meridian-gazette-android-v*" | sort -V | tail -n 1)
+          if [ -z "$PROJ_DIR" ]; then PROJ_DIR="."; fi
+          echo "Using project directory: $PROJ_DIR"
+          echo "PROJ_DIR=$PROJ_DIR" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$PROJ_DIR/app/meridian-signing.jks"
+            echo "Fixed signing keystore enabled!"
+          else
+            echo "MERIDIAN_KEYSTORE_BASE64 not set; using default debug signing."
+          fi
+
       - name: Build Debug APK
-        working-directory: meridian-gazette-android-v24
-        run: gradle assembleDebug --stacktrace
+        shell: bash
+        run: |
+          (cd "$PROJ_DIR" && gradle assembleDebug --stacktrace)
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: meridian-gazette-v24-apk
-          path: meridian-gazette-android-v24/app/build/outputs/apk/debug/app-debug.apk
+          name: meridian-gazette-latest-apk
+          path: "${{ env.PROJ_DIR }}/app/build/outputs/apk/debug/app-debug.apk"
           retention-days: 30
