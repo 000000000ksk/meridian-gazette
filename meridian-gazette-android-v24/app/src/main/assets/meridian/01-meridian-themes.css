@@ -1,0 +1,198 @@
+/* =========================================================
+     MASTER EDITION PALETTES (Prophet / Broadsheet / Athenaeum / Relict-0)
+     ========================================================= */
+  :root {
+    --paper: #dfd1b5;
+    --paper-aged: #d3c19e;
+    --paper-card: #e5d8be;
+    --paper-stain: rgba(112, 82, 42, 0.16);
+    --ink: #12100d;
+    --ink-soft: #2a241d;
+    --ink-muted: #524739;
+    --ink-faint: #776a56;
+    --rule: rgba(18, 16, 13, 0.48);
+    --rule-strong: #12100d;
+    --rule-hair: rgba(18, 16, 13, 0.24);
+    --accent-gold: #b88722;
+    --accent-oxblood: #881f17;
+    --accent-uv: transparent;
+    --core-bg: #12100d;
+    --core-ink: #e5d8be;
+    --flap-back: #201c16;
+    --flap-front: #dfd1b5;
+    --fold-shadow: rgba(12, 9, 6, 0.26);
+    --bleed-opacity: 0.08;
+    --tile-opacity: 0.94;
+    --fold-ms: 260ms;
+    --wave-ms: 56ms;
+    --chain-ms: 55ms;
+    --persp: 1500px;
+
+    /* Default Typeface: Prophet Woodblock */
+    --font-wood: 'Alfa Slab One', 'Oswald', Georgia, serif;
+    --font-ornate: 'Rye', 'Alfa Slab One', serif;
+    --font-cond: 'Oswald', 'Shippori Mincho', sans-serif;
+    --font-body: 'Old Standard TT', 'Shippori Mincho', Georgia, serif;
+    --font-jp: 'Shippori Mincho', 'Old Standard TT', serif;
+    --title-transform: uppercase;
+  }
+
+  [data-edition="broadsheet"] {
+    --paper: #eee8db;
+    --paper-aged: #e3dbcb;
+    --paper-card: #f3eee3;
+    --paper-stain: rgba(120, 102, 74, 0.09);
+    --ink: #1a1815;
+    --ink-soft: #38332c;
+    --ink-muted: #655e53;
+    --ink-faint: #8e8679;
+    --rule: rgba(26, 24, 21, 0.28);
+    --rule-strong: #1a1815;
+    --accent-gold: #8c6c2c;
+    --accent-oxblood: #962820;
+    --core-bg: #1a1815;
+    --core-ink: #f3eee3;
+    --flap-back: #24211d;
+    --flap-front: #eee8db;
+  }
+
+  [data-edition="athenaeum"] {
+    --paper: #ebe6da;
+    --paper-aged: #dfd8c7;
+    --paper-card: #f2eee4;
+    --paper-stain: rgba(31, 79, 92, 0.07);
+    --ink: #1b2226;
+    --ink-soft: #334047;
+    --ink-muted: #5a6a72;
+    --ink-faint: #829199;
+    --rule: rgba(27, 34, 38, 0.3);
+    --rule-strong: #1b2226;
+    --accent-gold: #1f4f5c;
+    --accent-oxblood: #b5382a;
+    --core-bg: #1b2226;
+    --core-ink: #f2eee4;
+    --flap-back: #1f2b30;
+    --flap-front: #ebe6da;
+  }
+
+  [data-edition="relict"] {
+    --paper: #f3f5f8;
+    --paper-aged: #e8ecf2;
+    --paper-card: #fafbfd;
+    --paper-stain: rgba(106, 98, 232, 0.09);
+    --ink: #141821;
+    --ink-soft: #2e3545;
+    --ink-muted: #5e677a;
+    --ink-faint: #8d96a8;
+    --rule: rgba(20, 24, 33, 0.22);
+    --rule-strong: #1c2230;
+    --accent-gold: #6a62e8;
+    --accent-oxblood: #4b5ce6;
+    --accent-uv: rgba(106, 98, 232, 0.14);
+    --core-bg: #141821;
+    --core-ink: #edf1ff;
+    --flap-back: #1c2233;
+    --flap-front: #f5f7fb;
+  }
+
+  /* =========================================================
+     INDEPENDENT TYPEFACE OVERRIDES
+     ========================================================= */
+  [data-font="prophet"] {
+    --font-wood: 'Alfa Slab One', 'Oswald', Georgia, serif;
+    --font-ornate: 'Rye', 'Alfa Slab One', serif;
+    --font-cond: 'Oswald', 'Shippori Mincho', sans-serif;
+    --font-body: 'Old Standard TT', 'Shippori Mincho', Georgia, serif;
+    --font-jp: 'Shippori Mincho', 'Old Standard TT', serif;
+    --title-transform: uppercase;
+  }
+  [data-font="classic"] {
+    --font-wood: 'Playfair Display', 'Shippori Mincho', Georgia, serif;
+    --font-ornate: 'Playfair Display', Georgia, serif;
+    --font-cond: 'EB Garamond', 'Shippori Mincho', serif;
+    --font-body: 'EB Garamond', 'Shippori Mincho', Georgia, serif;
+    --font-jp: 'Shippori Mincho', 'EB Garamond', serif;
+    --title-transform: none;
+  }
+  [data-font="surveyor"] {
+    --font-wood: 'Shippori Mincho', 'Playfair Display', serif;
+    --font-ornate: 'JetBrains Mono', monospace;
+    --font-cond: 'JetBrains Mono', monospace;
+    --font-body: 'Shippori Mincho', serif;
+    --font-jp: 'Shippori Mincho', serif;
+    --title-transform: uppercase;
+  }
+  [data-font="cryo"] {
+    --font-wood: 'Space Grotesk', 'JetBrains Mono', sans-serif;
+    --font-ornate: 'Space Grotesk', sans-serif;
+    --font-cond: 'JetBrains Mono', monospace;
+    --font-body: 'Space Grotesk', 'Shippori Mincho', sans-serif;
+    --font-jp: 'Shippori Mincho', 'Space Grotesk', sans-serif;
+    --title-transform: uppercase;
+  }
+
+  /* Substrate Aging Modifier */
+  [data-substrate="parchment"] {
+    --paper: #d4bf94;
+    --paper-aged: #c0a572;
+    --paper-card: #dcc9a2;
+    --paper-stain: rgba(94, 60, 20, 0.26);
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* =========================================================
+     SUBSTRATE LAYER (Newsprint Bleed / Parchment / Topographic / Cryo Hex+UV)
+     ========================================================= */
+  .paper-substrate {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 14% 12%, var(--paper-stain), transparent 44%),
+      radial-gradient(circle at 86% 84%, var(--paper-stain), transparent 48%),
+      radial-gradient(circle at 50% 48%, var(--accent-uv), transparent 62%),
+      linear-gradient(175deg, var(--paper) 0%, var(--paper-aged) 100%);
+  }
+  #bleedCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: var(--bleed-opacity);
+    mix-blend-mode: multiply;
+  }
+  .paper-grain {
+    position: absolute;
+    inset: 0;
+    opacity: 0.48;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.92' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.15'/%3E%3C/svg%3E");
+  }
+  [data-substrate="cryo-hex"] .paper-grain { opacity: 0.16; }
+
+  .paper-crease {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(180deg, transparent 49.4%, rgba(0,0,0,0.05) 49.85%, rgba(255,255,255,0.08) 50.05%, rgba(0,0,0,0.03) 50.3%, transparent 50.7%);
+  }
+  [data-substrate="cryo-hex"] .paper-crease { opacity: 0.25; }
