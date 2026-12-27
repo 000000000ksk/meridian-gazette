@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MeridianGazette" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/meridian_paper</item>
+        <item name="android:statusBarColor">@color/meridian_paper</item>
+        <item name="android:navigationBarColor">@color/meridian_paper</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <color name="meridian_paper">#EFE9DC</color>
+</resources>
