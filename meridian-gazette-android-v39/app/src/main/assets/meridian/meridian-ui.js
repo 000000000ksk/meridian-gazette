@@ -1,0 +1,4090 @@
+'use strict';
+
+  function compressImageFile(file, maxDim = 800, quality = 0.78) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            let w = img.naturalWidth || img.width;
+            let h = img.naturalHeight || img.height;
+            if (w > maxDim || h > maxDim) {
+              const scale = maxDim / Math.max(w, h);
+              w = Math.max(1, Math.round(w * scale));
+              h = Math.max(1, Math.round(h * scale));
+            }
+            const c = document.createElement('canvas');
+            c.width = w; c.height = h;
+            const ctx = c.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            const out = c.toDataURL('image/jpeg', quality);
+            resolve(out && out.length < reader.result.length ? out : reader.result);
+          } catch (_) {
+            resolve(reader.result);
+          }
+        };
+        img.onerror = () => resolve(reader.result);
+        img.src = reader.result;
+      };
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+  }
+// THE MERIDIAN GAZETTE v20 — Board Renderer, Viewer, Inspector, Plate Ledger, Folio Tree & Init
+  // =========================================================
+  // RENDER LEAF MODULES & BOARD
+  // =========================================================
+  const liveCanvases = { clocks: [], weathers: [] };
+  const boardEl = document.getElementById('board');
+  const boardWrap = document.getElementById('boardWrap');
+
+  // =========================================================
+  // ANDROID NATIVE LAUNCHER BRIDGE (auto-active in APK)
+  // =========================================================
+  const HAS_ANDROID_BRIDGE = typeof window.AndroidBridge !== 'undefined' && window.AndroidBridge && typeof window.AndroidBridge.launchApp === 'function';
+  let androidBadges = {};
+  const nativeIconCache = new Map();
+
+  function getNativeCopperplateIcon(pkg) {
+    if (!HAS_ANDROID_BRIDGE || !pkg || state.nativeIcons === false) return '';
+    if (typeof window.AndroidBridge.getAppIconDataUrl !== 'function') return '';
+    if (nativeIconCache.has(pkg)) return nativeIconCache.get(pkg);
+    try {
+      const url = window.AndroidBridge.getAppIconDataUrl(pkg) || '';
+      nativeIconCache.set(pkg, url);
+      return url;
+    } catch (_) {
+      nativeIconCache.set(pkg, '');
+      return '';
+    }
+  }
+
+  function formatAppChipLabel(app) {
+    const nm = (app.name || '').trim();
+    const gl = (app.glyph || '').trim();
+    if (!gl || !nm) return nm || gl;
+    if (nm.toUpperCase().startsWith(gl.toUpperCase())) return nm;
+    return `${gl} ${nm}`;
+  }
+
+  function normalizeWebUrl(rawInput) {
+    const raw = (rawInput || '').trim();
+    if (!raw) return '';
+    if (/^(https?:|mailto:|tel:|android-app:)/i.test(raw)) return raw;
+    if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(raw)) return 'https://' + raw;
+    return raw;
+  }
+
+  function applyPhotoCropStyle(imgEl, crop) {
+    if (!imgEl) return;
+    const x = crop && typeof crop.x === 'number' ? Math.max(0, Math.min(100, crop.x)) : 50;
+    const y = crop && typeof crop.y === 'number' ? Math.max(0, Math.min(100, crop.y)) : 50;
+    const z = crop && typeof crop.zoom === 'number' ? Math.max(1, Math.min(4, crop.zoom)) : 1;
+    imgEl.style.objectPosition = `${x.toFixed(1)}% ${y.toFixed(1)}%`;
+    imgEl.style.transformOrigin = `${x.toFixed(1)}% ${y.toFixed(1)}%`;
+    imgEl.style.transform = z > 1.005 ? `scale(${z.toFixed(3)})` : '';
+  }
+
+  function launchNativeOrUrl(url, label, pkgHint) {
+    const raw = normalizeWebUrl(url);
+    if (HAS_ANDROID_BRIDGE) {
+      const pkg = pkgHint || (raw.startsWith('android-app://') ? raw.slice('android-app://'.length).trim() : '');
+      if (pkg) {
+        const ok = window.AndroidBridge.launchApp(pkg);
+        if (ok) { showToast(`${label || pkg} を起動しました`); return true; }
+      }
+      if (/^https?:|^mailto:|^tel:/i.test(raw)) {
+        window.AndroidBridge.openUrl(raw);
+        showToast(`${label || raw} を開きました`);
+        return true;
+      }
+      return false;
+    }
+    if (/^https?:|^mailto:|^tel:/i.test(raw)) {
+      window.open(raw, '_blank', 'noopener,noreferrer');
+      showToast(`${label || 'APP'} を開きました`);
+      return true;
+    }
+    return false;
+  }
+
+  let _androidAppsLoaded = false;
+  function syncAndroidInstalledApps(force = false) {
+    if (!HAS_ANDROID_BRIDGE) return;
+    if (_androidAppsLoaded && !force) return;
+    try {
+      const nativeApps = JSON.parse(window.AndroidBridge.getInstalledApps() || '[]');
+      if (Array.isArray(nativeApps) && nativeApps.length) {
+        const defaultWebIds = new Set(DEFAULT_APP_CATALOG.map(a => a.id));
+        const customUserApps = APP_CATALOG.filter(a => !a.pkg && !defaultWebIds.has(a.id));
+        const merged = [...customUserApps, ...nativeApps];
+        APP_CATALOG.length = 0;
+        merged.forEach(a => APP_CATALOG.push(a));
+        _androidAppsLoaded = true;
+      }
+    } catch (_) {}
+  }
+
+  function syncAndroidStatusOnly() {
+    if (!HAS_ANDROID_BRIDGE) return;
+    try {
+      androidBadges = JSON.parse(window.AndroidBridge.getUnreadBadgesJson() || '{}') || {};
+    } catch (_) { androidBadges = {}; }
+    try {
+      const bat = JSON.parse(window.AndroidBridge.getBatteryJson() || '{}');
+      if (typeof bat.level === 'number' && bat.level >= 0) {
+        const batTxt = `${bat.level}%${bat.charging ? '+' : ''}`;
+        const vBat = document.getElementById('valAndroidBat');
+        if (vBat) vBat.textContent = `BAT ${batTxt}`;
+        const sc = document.getElementById('stripClock');
+        if (sc) sc.dataset.bat = batTxt;
+      }
+    } catch (_) {}
+    const ctrl = document.getElementById('androidLauncherCtrl');
+    if (ctrl) ctrl.style.display = '';
+    const iconBtn = document.getElementById('btnAndroidIconMode');
+    if (iconBtn) {
+      const on = state.nativeIcons !== false;
+      iconBtn.classList.toggle('is-active', on);
+      iconBtn.textContent = on ? '銅版画アイコン' : '活字グリフ';
+    }
+  }
+
+  function syncAndroidNativeData(forceApps = false) {
+    if (!HAS_ANDROID_BRIDGE) return;
+    syncAndroidStatusOnly();
+    if (!_androidAppsLoaded || forceApps) syncAndroidInstalledApps(forceApps);
+  }
+
+  function recordRecentApp(appLike) {
+    if (!appLike) return;
+    const key = appLike.pkg || appLike.id || appLike.url || appLike.name;
+    if (!key) return;
+    if (!Array.isArray(state.recentApps)) state.recentApps = [];
+    state.recentApps = state.recentApps.filter(r => (r.pkg || r.id || r.url || r.name) !== key);
+    state.recentApps.unshift({
+      id: appLike.id || '',
+      pkg: appLike.pkg || '',
+      name: appLike.name || 'APP',
+      glyph: appLike.glyph || (appLike.name || 'A').slice(0, 1).toUpperCase(),
+      url: appLike.url || ''
+    });
+    if (state.recentApps.length > 6) state.recentApps = state.recentApps.slice(0, 6);
+    saveState();
+  }
+
+  window.meridianSyncAndroid = () => {
+    syncAndroidNativeData();
+    syncAndroidMediaAndCalendar();
+    evaluateAutoEdition(false);
+    if (document.getElementById('indexSheet')?.classList.contains('is-open')) renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+    if (!state.isEditMode && !state.isAnimating) renderBoard(false);
+  };
+
+  window.meridianOnPackagesChanged = () => {
+    nativeIconCache.clear();
+    syncAndroidNativeData(true);
+    if (document.getElementById('indexSheet')?.classList.contains('is-open')) renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+    if (!state.isAnimating) renderBoard(false);
+  };
+
+  let androidMediaState = { active: false, isPlaying: false, title: '', artist: '', album: '', positionMs: 0, durationMs: 0, artDataUrl: '', packageName: '' };
+  let androidNextEvent = { granted: false, title: '', startMs: 0, endMs: 0, allDay: false, location: '' };
+
+  function syncAndroidMediaAndCalendar() {
+    if (!HAS_ANDROID_BRIDGE) return;
+    try {
+      if (typeof window.AndroidBridge.getMediaStateJson === 'function') {
+        const parsed = JSON.parse(window.AndroidBridge.getMediaStateJson() || '{}');
+        if (parsed && typeof parsed === 'object') {
+          parsed._syncedAt = Date.now();
+          androidMediaState = parsed;
+        }
+      }
+    } catch (_) {}
+    try {
+      if (typeof window.AndroidBridge.getNextCalendarEventJson === 'function') {
+        const cal = JSON.parse(window.AndroidBridge.getNextCalendarEventJson() || '{}');
+        if (cal && typeof cal === 'object') androidNextEvent = cal;
+      }
+    } catch (_) {}
+  }
+
+  function refreshPhonographWidgetsInPlace() {
+    const plates = document.querySelectorAll('.leaf[data-leaf-type="phonograph"]');
+    if (!plates.length) return;
+    const m = (HAS_ANDROID_BRIDGE && androidMediaState.active) ? androidMediaState : null;
+    plates.forEach(el => {
+      const tag = el.querySelector('.mod-folio-tag');
+      if (tag) tag.textContent = (m && m.isPlaying) ? 'PLAYING' : 'STANDBY';
+      const hasMain = !!el.querySelector('.phono-main');
+      if ((!!m) !== hasMain) {
+        if (!state.isAnimating) renderBoard(false);
+        return;
+      }
+      if (!m) return;
+      const ttl = el.querySelector('.phono-title');
+      if (ttl && ttl.textContent !== (m.title || 'UNTITLED')) ttl.textContent = m.title || 'UNTITLED';
+      const art = el.querySelector('.phono-artist');
+      if (art && art.textContent !== (m.artist || '')) art.textContent = m.artist || '';
+      const playBtn = el.querySelector('.phono-btn.is-play');
+      if (playBtn) playBtn.textContent = m.isPlaying ? '❚❚' : '▶';
+      const fill = el.querySelector('.phono-prog-fill');
+      if (fill && m.durationMs > 0) {
+        const pct = Math.max(0, Math.min(100, Math.round((m.positionMs / m.durationMs) * 100)));
+        fill.style.width = `${pct}%`;
+      }
+      const cv = el.querySelector('.phono-art-box canvas');
+      if (cv) {
+        const artKey = m.artDataUrl ? `${m.artDataUrl.length}:${m.artDataUrl.slice(-24)}` : 'none';
+        if (cv.dataset.artKey !== artKey) {
+          cv.dataset.artKey = artKey;
+          if (m.artDataUrl) drawHalftoneImageToCanvas(cv, m.artDataUrl, 56);
+          else drawWoodcutSolar(cv, 52, 7);
+        }
+      }
+    });
+  }
+
+  window.meridianOnMediaChanged = (mediaJson) => {
+    try {
+      const parsed = JSON.parse(mediaJson || '{}');
+      if (parsed && typeof parsed === 'object') {
+        parsed._syncedAt = Date.now();
+        androidMediaState = parsed;
+      }
+      if (!state.isAnimating) refreshPhonographWidgetsInPlace();
+    } catch (_) {}
+  };
+
+  window.meridianOnCalendarChanged = () => {
+    syncAndroidMediaAndCalendar();
+    if (!state.isAnimating) renderBoard(false);
+  };
+
+  window.meridianOnBadgesChanged = (badgesJson) => {
+    try {
+      androidBadges = JSON.parse(badgesJson || '{}') || {};
+      if (document.getElementById('indexSheet')?.classList.contains('is-open')) {
+        renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+      }
+      // Lightweight in-place badge refresh without destroying the board
+      document.querySelectorAll('.sq-tile[data-pkg]').forEach(tile => {
+        const pkg = tile.dataset.pkg;
+        const cnt = pkg ? (androidBadges[pkg] || 0) : 0;
+        let b = tile.querySelector('.sq-tile-badge');
+        if (cnt > 0) {
+          if (!b) { b = document.createElement('span'); b.className = 'sq-tile-badge'; tile.appendChild(b); }
+          b.textContent = cnt > 99 ? '99+' : String(cnt);
+        } else if (b) {
+          b.remove();
+        }
+      });
+    } catch (_) {}
+  };
+
+  window.meridianHandleBack = () => {
+    const cropEl = document.getElementById('cropSheet');
+    if (cropEl && cropEl.classList.contains('is-open')) { closeCropModal(null); return true; }
+    if (viewer && viewer.classList.contains('is-open')) { closeViewer(); return true; }
+    const openSheet = document.querySelector('.sheet-backdrop.is-open');
+    if (openSheet) { closeAllSheets(); return true; }
+    if (state.isEditMode) { setEditMode(false); return true; }
+    if (state.boardStack.length > 0 || state.depth > 0) { goUpLevel(); return true; }
+    return true;
+  };
+
+  window.meridianOnHomePress = () => {
+    const cropEl = document.getElementById('cropSheet');
+    if (cropEl && cropEl.classList.contains('is-open')) { closeCropModal(null); return; }
+    if (viewer && viewer.classList.contains('is-open')) { closeViewer(); return; }
+    if (document.querySelector('.sheet-backdrop.is-open')) { closeAllSheets(); return; }
+    if (state.isEditMode) { setEditMode(false); return; }
+    if (state.homeResetToFirst !== false && (state.boardStack.length > 0 || state.depth > 0)) {
+      state.boardStack = [];
+      state.depth = 0;
+      saveState();
+      renderBoard(false);
+    }
+  };
+
+
+  function renderLeafContent(leafEl, node, w, h) {
+    leafEl.innerHTML = '';
+    const isMicro = w < 90 || h < 70;
+    const isCompact = !isMicro && (w < 164 || h < 120);
+    leafEl.classList.toggle('sz-micro', isMicro);
+    leafEl.classList.toggle('sz-compact', isCompact);
+    leafEl.classList.remove('rules-horiz', 'rules-vert', 'rules-grid');
+    if (node.rules && node.rules !== 'none') leafEl.classList.add(`rules-${node.rules}`);
+    leafEl.style.setProperty('--leaf-alpha', String(node.alpha ?? 1));
+
+    const cfg = node.config || {};
+    const now = new Date();
+
+    if (node.type === 'shelf') {
+      const items = Array.isArray(cfg.items) ? cfg.items : [];
+      if (!isMicro) {
+        const head = document.createElement('div');
+        head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'RULED SHELF')}</span><span class="mod-folio-tag">${items.length} ITEMS</span>`;
+        leafEl.appendChild(head);
+      }
+      const scroller = document.createElement('div');
+      scroller.className = 'shelf-scroll';
+      const colCls = (cfg.colDensity === '4' || cfg.colDensity === '5') ? ` cols-${cfg.colDensity}` : '';
+      const stage = document.createElement('div');
+      stage.className = `shelf-stage h-${cfg.hAlign || 'right'} v-${cfg.vAlign || 'bottom'}${colCls}`;
+      stage.style.setProperty('--sq-size', `${isMicro ? 34 : Math.max(40, Math.min(64, Number(cfg.sqSize) || 44))}px`);
+      items.forEach((item, idx) => {
+        const tile = document.createElement('div');
+        tile.className = 'sq-tile';
+        if (item.pkg) tile.dataset.pkg = item.pkg;
+        tile.dataset.idx = String(idx + 1).padStart(2, '0');
+        const catMatch0 = APP_CATALOG.find(a => a.id === item.id || (a.pkg && item.pkg && a.pkg === item.pkg) || (a.name && item.name && a.name.toLowerCase() === item.name.toLowerCase()));
+        const itemPkg = item.pkg || (catMatch0 && catMatch0.pkg) || (item.url && item.url.startsWith('android-app://') ? item.url.slice('android-app://'.length).trim() : '');
+        const copperIcon = !item.imgSrc ? getNativeCopperplateIcon(itemPkg) : '';
+        tile.innerHTML = item.imgSrc
+          ? `<img class="sq-tile-img flt-halftone" alt="${escapeAttr(item.name || '')}">`
+          : copperIcon
+            ? `<img class="sq-tile-icon" src="${copperIcon}" alt="${escapeAttr(item.name || '')}"><span class="sq-tile-label">${escapeHtml(item.name || '')}</span>`
+            : `<span class="sq-tile-glyph">${escapeHtml((item.glyph || 'A').slice(0, 2))}</span><span class="sq-tile-label">${escapeHtml(item.name || '')}</span>`;
+        const bCnt = itemPkg && androidBadges[itemPkg] ? androidBadges[itemPkg] : 0;
+        if (bCnt > 0) {
+          const bEl = document.createElement('span');
+          bEl.className = 'sq-tile-badge';
+          bEl.textContent = bCnt > 99 ? '99' : String(bCnt);
+          tile.appendChild(bEl);
+        }
+        if (item.imgSrc) {
+          const tImg = tile.querySelector('.sq-tile-img');
+          PhotoVault.resolve(item.imgSrc, tImg, '');
+          applyPhotoCropStyle(tImg, item.crop);
+        }
+        tile.addEventListener('click', (e) => {
+          if (state.isEditMode || Date.now() < suppressBoardClickUntil) return;
+          e.stopPropagation();
+          const catMatch = APP_CATALOG.find(a => a.id === item.id || (a.pkg && item.pkg && a.pkg === item.pkg) || (a.name && item.name && a.name.toLowerCase() === item.name.toLowerCase()));
+          const rawUrl = (item.url && item.url.trim()) ? item.url.trim() : (catMatch && catMatch.url ? catMatch.url.trim() : '');
+          const targetUrl = normalizeWebUrl(rawUrl);
+          const targetPkg = item.pkg || (catMatch && catMatch.pkg) || '';
+          if (targetPkg || (targetUrl && /^android-app:|^https?:|^mailto:|^tel:/i.test(targetUrl))) {
+            playSfx('musica', idx);
+            recordRecentApp({ id: item.id, pkg: targetPkg, name: item.name, glyph: item.glyph, url: targetUrl });
+            if (launchNativeOrUrl(targetUrl, item.name || 'APP', targetPkg)) return;
+          }
+          openLeafViewer(tile, {
+            type: item.imgSrc ? 'photo' : 'app',
+            config: item.imgSrc ? { caption: item.name || 'Plate', src: item.imgSrc, filter: 'newsprint' } : { glyph: item.glyph, name: item.name, url: targetUrl }
+          });
+        });
+        stage.appendChild(tile);
+      });
+      scroller.appendChild(stage);
+      leafEl.appendChild(scroller);
+      return;
+    }
+
+    if (node.type === 'clock') {
+      if (!isMicro) {
+        const head = document.createElement('div');
+        head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">${w < 155 ? 'CLOCK' : 'CHRONOMETER'}</span><span style="display:inline-flex;align-items:center"><span class="mod-folio-tag">${escapeHtml(w < 140 ? 'JST' : (cfg.label || 'JST'))}</span><button class="stack-flip-btn" type="button" title="重ね刷り切替 (時計↔天気)">⇅</button></span>`;
+        head.querySelector('.stack-flip-btn').addEventListener('click', (e) => {
+          e.stopPropagation(); pushLayoutUndo();
+          node.type = 'weather'; const d = FOLIO_DISPATCHES[state.depth % FOLIO_DISPATCHES.length];
+          node.config = { city: d.city, temp: d.temp, hpa: d.hpa, note: d.note, seed: state.depth + 2 };
+          saveState(); renderBoard(false); playSfx('musica', 2); showToast('重ね刷り：気象計へ切替', true);
+        });
+        leafEl.appendChild(head);
+      }
+      const wrap = document.createElement('div');
+      wrap.className = 'clk-wrap' + (w < h * 1.15 ? ' is-vertical' : '');
+      if (!isMicro && w >= 120 && h >= 104) {
+        const dialSize = Math.min(96, Math.floor(Math.min(w * 0.56, h * 0.58)));
+        const cv = document.createElement('canvas'); cv.className = 'clk-canvas';
+        drawVictorianClock(cv, dialSize, now);
+        liveCanvases.clocks.push({ canvas: cv, size: dialSize });
+        wrap.appendChild(cv);
+      }
+      const ro = document.createElement('div'); ro.className = 'clk-readout';
+      const hh = String(now.getHours()).padStart(2, '0'), mm = String(now.getMinutes()).padStart(2, '0'), ss = String(now.getSeconds()).padStart(2, '0');
+      ro.innerHTML = `<div class="clk-time" data-live-clock="hm" style="font-size:${isMicro ? 15 : (isCompact ? 18 : 23)}px">${hh}:${mm}${isMicro ? '' : `<span class="clk-sec" data-live-clock="s">:${ss}</span>`}</div>${isMicro ? '' : `<div class="clk-date">${now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</div>`}`;
+      wrap.appendChild(ro);
+      leafEl.appendChild(wrap);
+      return;
+    }
+
+    if (node.type === 'weather') {
+      if (isMicro) { leafEl.innerHTML = `<div class="wx-temp" style="font-size:18px">${escapeHtml(String(cfg.temp ?? 9))}°</div>`; return; }
+      const head = document.createElement('div'); head.className = 'mod-head';
+      head.innerHTML = `<span class="mod-kicker is-banner">WEATHER · ${escapeHtml(cfg.city || 'TOYAMA')}</span><span style="display:inline-flex;align-items:center"><span class="mod-folio-tag">${w < 145 ? '' : 'BARO'}</span><button class="stack-flip-btn" type="button" title="重ね刷り切替 (天気↔時計)">⇅</button></span>`;
+      head.querySelector('.stack-flip-btn').addEventListener('click', (e) => {
+        e.stopPropagation(); pushLayoutUndo();
+        node.type = 'clock'; node.config = { label: 'TOYAMA · JST' };
+        saveState(); renderBoard(false); playSfx('musica', 4); showToast('重ね刷り：天文時計へ切替', true);
+      });
+      leafEl.appendChild(head);
+      const wrap = document.createElement('div'); wrap.className = 'wx-wrap';
+      wrap.innerHTML = `<div class="wx-metrics"><span class="wx-temp" style="font-size:${isCompact ? 20 : 26}px">${escapeHtml(String(cfg.temp ?? 9))}°C</span><span class="wx-hpa">${escapeHtml(String(cfg.hpa || '1018.4'))} hPa</span></div>`;
+      if (h >= 112) {
+        const box = document.createElement('div'); box.className = 'wx-chart-box';
+        const cv = document.createElement('canvas'); cv.className = 'wx-canvas';
+        box.appendChild(cv); wrap.appendChild(box);
+        liveCanvases.weathers.push({ canvas: cv, seed: cfg.seed || 1, hpa: cfg.hpa || (state.liveWeather && state.liveWeather.hpa) || null });
+      }
+      if (!isCompact) {
+        const note = document.createElement('div');
+        note.className = 'wx-note';
+        let noteTxt = cfg.note || '';
+        if (w < 230) noteTxt = noteTxt.replace(/（Open-Meteo）|\(Open-Meteo\)/g, '').trim();
+        note.textContent = noteTxt;
+        if (state.liveWeather && state.liveWeather.offline && state.liveWeather.updatedAt) {
+          const cd = new Date(state.liveWeather.updatedAt);
+          const hhmm = `${String(cd.getHours()).padStart(2, '0')}:${String(cd.getMinutes()).padStart(2, '0')}`;
+          const tag = document.createElement('span');
+          tag.className = 'wx-cached-tag';
+          tag.textContent = `CACHED ${hhmm}`;
+          note.appendChild(tag);
+        }
+        wrap.appendChild(note);
+      }
+      leafEl.appendChild(wrap);
+      return;
+    }
+
+    if (node.type === 'memo') {
+      if (!Array.isArray(cfg.items)) {
+        cfg.items = [
+          { id: nextId(), text: '今日の予定と確認事項', done: false },
+          { id: nextId(), text: '読みたい記事をRSSから確認', done: false }
+        ];
+      }
+      if (!isMicro) {
+        const head = document.createElement('div'); head.className = 'mod-head';
+        const remain = cfg.items.filter(it => !it.done).length;
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.title || 'TELEGRAM · 三行電報')}</span><span class="mod-folio-tag">${remain}/${cfg.items.length}</span>`;
+        leafEl.appendChild(head);
+      }
+      const wrap = document.createElement('div'); wrap.className = 'memo-wrap';
+      if (!isMicro) {
+        wrap.addEventListener('pointerdown', (e) => { if (!state.isEditMode) e.stopPropagation(); });
+        wrap.addEventListener('click', (e) => { if (!state.isEditMode) e.stopPropagation(); });
+      }
+
+      const list = document.createElement('div'); list.className = 'memo-list';
+      cfg.items.forEach((it) => {
+        const row = document.createElement('div');
+        row.className = 'memo-row' + (it.done ? ' is-done' : '');
+        const chk = document.createElement('input');
+        chk.type = 'checkbox'; chk.className = 'memo-chk'; chk.checked = !!it.done;
+        chk.addEventListener('change', () => {
+          it.done = chk.checked; saveState(); renderBoard(false); playSfx('tap');
+        });
+        const txt = document.createElement('span');
+        txt.className = 'memo-txt'; txt.textContent = it.text || '';
+        txt.addEventListener('click', () => {
+          it.done = !it.done; saveState(); renderBoard(false); playSfx('tap');
+        });
+        const del = document.createElement('button');
+        del.type = 'button'; del.className = 'memo-del'; del.textContent = '×';
+        del.addEventListener('click', () => {
+          cfg.items = cfg.items.filter(x => x.id !== it.id);
+          saveState(); renderBoard(false); playSfx('snap');
+        });
+        row.appendChild(chk); row.appendChild(txt); row.appendChild(del);
+        list.appendChild(row);
+      });
+      wrap.appendChild(list);
+
+      if (!isMicro) {
+        const bar = document.createElement('div'); bar.className = 'memo-add-bar';
+        bar.addEventListener('pointerdown', (e) => e.stopPropagation());
+        bar.addEventListener('click', (e) => e.stopPropagation());
+        const inp = document.createElement('input');
+        inp.type = 'text'; inp.className = 'memo-input'; inp.placeholder = '電報メモを1行入力…';
+        inp.setAttribute('autocomplete', 'off');
+        const addFn = () => {
+          const v = inp.value.trim();
+          if (!v) return;
+          cfg.items.unshift({ id: nextId(), text: v, done: false });
+          saveState(); renderBoard(false); playSfx('musica', 3);
+        };
+        inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addFn(); } });
+        const btn = document.createElement('button');
+        btn.type = 'button'; btn.className = 'memo-add-btn'; btn.textContent = '貼付';
+        btn.addEventListener('click', addFn);
+        bar.appendChild(inp); bar.appendChild(btn);
+        wrap.appendChild(bar);
+      }
+      leafEl.appendChild(wrap);
+      return;
+    }
+
+    leafEl.dataset.leafType = node.type || 'article';
+    if (node.type === 'phonograph') {
+      if (!isMicro) {
+        const head = document.createElement('div'); head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">PHONOGRAPH</span><span class="mod-folio-tag">${androidMediaState.active && androidMediaState.isPlaying ? 'PLAYING' : 'STANDBY'}</span>`;
+        leafEl.appendChild(head);
+      }
+      const m = (HAS_ANDROID_BRIDGE && androidMediaState.active) ? androidMediaState : (cfg.demoTrack && cfg.demoTrack.active ? cfg.demoTrack : null);
+      const wrap = document.createElement('div'); wrap.className = 'phono-wrap';
+      if (!m) {
+        const idle = document.createElement('div'); idle.className = 'phono-idle';
+        idle.innerHTML = `<svg width="${isMicro ? 20 : 30}" height="${isMicro ? 20 : 30}" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="16" cy="16" r="12"/><circle cx="16" cy="16" r="7" stroke-dasharray="2 2"/><circle cx="16" cy="16" r="2.5" fill="currentColor"/><line x1="25" y1="6" x2="18.5" y2="14.5"/></svg><div class="phono-idle-lbl">${isMicro ? 'IDLE' : 'SILENT TURNTABLE'}</div>`;
+        wrap.appendChild(idle);
+        leafEl.appendChild(wrap);
+        return;
+      }
+      const main = document.createElement('div'); main.className = 'phono-main';
+      if (!isMicro && w >= 125) {
+        const artBox = document.createElement('div'); artBox.className = 'phono-art-box';
+        const cv = document.createElement('canvas');
+        artBox.appendChild(cv);
+        cv.dataset.artKey = m.artDataUrl ? `${m.artDataUrl.length}:${m.artDataUrl.slice(-24)}` : 'none';
+        if (m.artDataUrl) {
+          drawHalftoneImageToCanvas(cv, m.artDataUrl, 56);
+        } else {
+          drawWoodcutSolar(cv, 52, 7);
+        }
+        main.appendChild(artBox);
+      }
+      const meta = document.createElement('div'); meta.className = 'phono-meta';
+      const ttl = document.createElement('div'); ttl.className = 'phono-title'; ttl.textContent = m.title || 'UNTITLED';
+      const art = document.createElement('div'); art.className = 'phono-artist'; art.textContent = m.artist || '';
+      meta.appendChild(ttl); meta.appendChild(art);
+      if (m.durationMs > 0) {
+        const pct = Math.max(0, Math.min(100, Math.round((m.positionMs / m.durationMs) * 100)));
+        const prog = document.createElement('div'); prog.className = 'phono-prog';
+        prog.innerHTML = `<div class="phono-prog-fill" style="width:${pct}%"></div>`;
+        meta.appendChild(prog);
+      }
+      main.appendChild(meta);
+      wrap.appendChild(main);
+      if (!isMicro) {
+        const ctrls = document.createElement('div'); ctrls.className = 'phono-ctrl-row';
+        ctrls.addEventListener('pointerdown', (e) => e.stopPropagation());
+        ctrls.addEventListener('click', (e) => e.stopPropagation());
+        const mkBtn = (txt, cls, fn) => {
+          const b = document.createElement('button');
+          b.type = 'button'; b.className = 'phono-btn' + (cls ? ' ' + cls : ''); b.textContent = txt;
+          b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); playSfx('tap'); });
+          return b;
+        };
+        ctrls.appendChild(mkBtn('⏮', '', () => {
+          if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaPrev) window.AndroidBridge.mediaPrev();
+          else if (cfg.demoTrack) { cfg.demoTrack.positionMs = 0; renderBoard(false); }
+        }));
+        ctrls.appendChild(mkBtn(m.isPlaying ? '❚❚' : '▶', 'is-play', () => {
+          if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaPlayPause) {
+            window.AndroidBridge.mediaPlayPause();
+            if (androidMediaState.active) {
+              androidMediaState.isPlaying = !androidMediaState.isPlaying;
+              androidMediaState._syncedAt = Date.now();
+              refreshPhonographWidgetsInPlace();
+            }
+          } else if (cfg.demoTrack) { cfg.demoTrack.isPlaying = !cfg.demoTrack.isPlaying; renderBoard(false); }
+        }));
+        ctrls.appendChild(mkBtn('⏭', '', () => {
+          if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaNext) window.AndroidBridge.mediaNext();
+          else if (cfg.demoTrack) { cfg.demoTrack.positionMs = Math.min(cfg.demoTrack.durationMs, (cfg.demoTrack.positionMs || 0) + 30000); renderBoard(false); }
+        }));
+        wrap.appendChild(ctrls);
+      }
+      leafEl.appendChild(wrap);
+      return;
+    }
+
+    if (node.type === 'almanac') {
+      if (!isMicro) {
+        const head = document.createElement('div'); head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">ALMANAC</span><span class="mod-folio-tag">${new Date().toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short' })}</span>`;
+        leafEl.appendChild(head);
+      }
+      const astro = computeAlmanacAstro(new Date());
+      const wrap = document.createElement('div'); wrap.className = 'almanac-wrap';
+      const astroRow = document.createElement('div'); astroRow.className = 'almanac-astro';
+      astroRow.innerHTML = `${buildMoonSvg(astro.phase)}<div class="almanac-astro-txt"><strong>${escapeHtml(astro.moonLabel)}</strong> (月齢 ${astro.age.toFixed(1)})<br>日出 ${astro.sunrise} · 日没 ${astro.sunset}</div>`;
+      wrap.appendChild(astroRow);
+      const nextBox = document.createElement('div'); nextBox.className = 'almanac-next';
+      if (HAS_ANDROID_BRIDGE && !androidNextEvent.granted && !cfg.manualEvent) {
+        const pBtn = document.createElement('button');
+        pBtn.type = 'button'; pBtn.className = 'almanac-perm-btn'; pBtn.textContent = 'カレンダー連携を許可';
+        pBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        pBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (window.AndroidBridge && window.AndroidBridge.requestCalendarPermission) {
+            window.AndroidBridge.requestCalendarPermission();
+          }
+        });
+        nextBox.appendChild(pBtn);
+      } else {
+        const evTitle = (HAS_ANDROID_BRIDGE && androidNextEvent.granted && androidNextEvent.title)
+          ? androidNextEvent.title
+          : (cfg.manualEvent || '直近の予定なし');
+        let evTime = 'NEXT EVENT';
+        if (HAS_ANDROID_BRIDGE && androidNextEvent.granted && androidNextEvent.startMs) {
+          const dt = new Date(androidNextEvent.startMs);
+          evTime = androidNextEvent.allDay
+            ? `${dt.getMonth() + 1}/${dt.getDate()} 終日`
+            : `${dt.getMonth() + 1}/${dt.getDate()} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+        } else if (cfg.manualTime) {
+          evTime = cfg.manualTime;
+        }
+        nextBox.innerHTML = `<div class="almanac-next-time">${escapeHtml(evTime)}</div><div class="almanac-next-title">${escapeHtml(evTitle)}</div>`;
+      }
+      wrap.appendChild(nextBox);
+      leafEl.appendChild(wrap);
+      return;
+    }
+
+    if (node.type === 'portal') {
+      leafEl.style.background = 'var(--core-bg)';
+      leafEl.style.color = 'var(--core-ink)';
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;text-align:center;border:1px solid var(--accent-gold);padding:4px;';
+      wrap.appendChild(createCoreEmblemSvg(isMicro ? 22 : (isCompact ? 28 : 36)));
+      const t = document.createElement('div');
+      t.style.cssText = 'font-family:var(--font-wood);font-weight:700;font-size:11.5px;letter-spacing:0.05em;color:var(--core-ink);';
+      t.textContent = cfg.title || 'SUB-FOLIO';
+      const sub = document.createElement('div');
+      sub.style.cssText = 'font-family:var(--font-cond);font-size:8.5px;letter-spacing:0.12em;color:var(--accent-gold);text-transform:uppercase;';
+      sub.textContent = cfg.subtitle || 'NESTED FOLIO ↗';
+      wrap.appendChild(t);
+      if (!isMicro) wrap.appendChild(sub);
+      leafEl.appendChild(wrap);
+      return;
+    }
+
+    if (node.type === 'photo') {
+      const src = cfg.src || makeSpecimenDataUrl(cfg.seed || 0);
+      if (!isMicro) {
+        const head = document.createElement('div'); head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">${w < 148 ? 'PLATE' : 'PHOTOGRAVURE'}</span><span class="mod-folio-tag">${escapeHtml(w < 130 ? '' : (cfg.filter || 'HALFTONE'))}</span>`;
+        leafEl.appendChild(head);
+      }
+      const wrap = document.createElement('div'); wrap.className = 'photo-wrap';
+      const pImg = document.createElement('img');
+      pImg.className = `photo-img flt-${cfg.filter || 'newsprint'}`;
+      pImg.alt = cfg.caption || 'Plate';
+      PhotoVault.resolve(cfg.src || '', pImg, makeSpecimenDataUrl(cfg.seed || 0));
+      applyPhotoCropStyle(pImg, cfg.crop);
+      wrap.appendChild(pImg);
+      leafEl.appendChild(wrap);
+      if (!isMicro && !isCompact) {
+        const cap = document.createElement('div'); cap.className = 'photo-caption-bar';
+        cap.innerHTML = `<span>☞ ${escapeHtml(cfg.caption || 'SPECIMEN')}</span><span>OPEN ↗</span>`;
+        leafEl.appendChild(cap);
+      }
+      return;
+    }
+
+    if (isMicro) { leafEl.innerHTML = `<div style="font-weight:700;font-size:11px">${escapeHtml((cfg.headlineJp || '記事').slice(0, 7))}</div>`; return; }
+    const head = document.createElement('div'); head.className = 'mod-head';
+    const rssItems = Array.isArray(cfg.rssItems) && cfg.rssItems.length > 1 ? cfg.rssItems : null;
+      const rssIdx = rssItems ? Math.max(0, Math.min(rssItems.length - 1, cfg.rssIdx || 0)) : 0;
+      if (rssItems) {
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'DISPATCH')}</span><span class="rss-pager"><button class="rss-pg-btn" data-d="-1" type="button">‹</button><span>${rssIdx + 1}/${rssItems.length}</span><button class="rss-pg-btn" data-d="1" type="button">›</button></span>`;
+        head.querySelectorAll('.rss-pg-btn').forEach(b => {
+          b.addEventListener('pointerdown', (e) => e.stopPropagation());
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const nextI = (rssIdx + Number(b.dataset.d) + rssItems.length) % rssItems.length;
+            cfg.rssIdx = nextI;
+            cfg.headline = rssItems[nextI].title;
+            cfg.body = rssItems[nextI].desc || cfg.body;
+            cfg.link = rssItems[nextI].link || '';
+            saveState(); renderBoard(false); playSfx('tap');
+          });
+        });
+      } else {
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'DISPATCH')}</span><span class="mod-folio-tag">P.${state.depth + 1}</span>`;
+      }
+    leafEl.appendChild(head);
+    const artWrap = document.createElement('div'); artWrap.className = 'art-wrap';
+    if (w >= 230 && h >= 145) { const rail = document.createElement('div'); rail.className = 'art-side-rail'; rail.textContent = cfg.sideTag || 'EXCLUSIVE'; artWrap.appendChild(rail); }
+    const main = document.createElement('div'); main.className = 'art-main';
+    const hEn = document.createElement('h3'); hEn.className = 'art-headline'; hEn.textContent = cfg.headline || 'SILENT PRESS';
+    main.appendChild(hEn);
+    if (!isCompact) {
+      const deckRow = document.createElement('div'); deckRow.className = 'art-deck-row';
+      if (w >= 230 && h >= 150) {
+        const wbox = document.createElement('div'); wbox.className = 'art-woodcut-box';
+        const cv = document.createElement('canvas');
+        drawWoodcutSolar(cv, Math.max(58, Math.min(92, Math.floor(Math.min(w * 0.25, h * 0.42)))), cfg.figSeed || 1);
+        wbox.appendChild(cv); deckRow.appendChild(wbox);
+      }
+      const cols = document.createElement('div');
+      cols.className = 'art-columns' + (w >= 280 ? ' is-two-col' : '') + (h >= 135 ? ' has-dropcap' : '');
+      cols.textContent = cfg.body || '';
+      deckRow.appendChild(cols); main.appendChild(deckRow);
+    }
+    artWrap.appendChild(main);
+    leafEl.appendChild(artWrap);
+  }
+
+  function computeAlmanacAstro(dateObj) {
+    const d = dateObj || new Date();
+    // Moon age (synodic month = 29.53058867 days, known new moon: 2000-01-06 18:14 UTC)
+    const synodic = 29.53058867;
+    const knownNew = Date.UTC(2000, 0, 6, 18, 14, 0);
+    const diffDays = (d.getTime() - knownNew) / 86400000;
+    const age = ((diffDays % synodic) + synodic) % synodic;
+    const phase = age / synodic;
+    const labels = ['新月', '三日月', '上弦の月', '十三夜', '満月', '居待月', '下弦の月', '有明の月'];
+    const moonLabel = labels[Math.round(phase * 8) % 8];
+
+    // Solar sunrise / sunset (NOAA approximation using user's lat/lon or Toyama)
+    const lat = (state.liveWeather && typeof state.liveWeather.lat === 'number') ? state.liveWeather.lat : 36.6959;
+    const lon = (state.liveWeather && typeof state.liveWeather.lon === 'number') ? state.liveWeather.lon : 137.2137;
+    const startOfYear = new Date(d.getFullYear(), 0, 0);
+    const doy = Math.floor((d - startOfYear) / 86400000);
+    const rad = Math.PI / 180;
+    const decl = 23.44 * Math.sin(rad * (360 / 365) * (doy - 81));
+    const cosH = (Math.cos(90.833 * rad) - Math.sin(lat * rad) * Math.sin(decl * rad)) / (Math.cos(lat * rad) * Math.cos(decl * rad));
+    const clampCos = Math.max(-1, Math.min(1, cosH));
+    const Hdeg = Math.acos(clampCos) / rad;
+    const B = rad * (360 / 365) * (doy - 81);
+    const eot = 9.87 * Math.sin(2 * B) - 7.53 * Math.cos(B) - 1.5 * Math.sin(B);
+    const tzHours = -d.getTimezoneOffset() / 60;
+    const solarNoonMin = 720 - 4 * lon - eot + tzHours * 60;
+    const riseMin = Math.round(solarNoonMin - Hdeg * 4);
+    const setMin = Math.round(solarNoonMin + Hdeg * 4);
+    const fmtM = (m) => {
+      const mm = ((m % 1440) + 1440) % 1440;
+      return `${String(Math.floor(mm / 60)).padStart(2, '0')}:${String(mm % 60).padStart(2, '0')}`;
+    };
+    return { age, phase, moonLabel, sunrise: fmtM(riseMin), sunset: fmtM(setMin) };
+  }
+
+  function buildMoonSvg(phase) {
+    const p = ((phase % 1) + 1) % 1;
+    const r = 9, cx = 11, cy = 11;
+    // Crisp 1-bit moon phase glyph
+    const sweepRight = p <= 0.5 ? 1 : 0;
+    const rx = Math.abs(Math.cos(p * Math.PI * 2)) * r;
+    const sweepInner = (p < 0.25 || (p >= 0.5 && p < 0.75)) ? 0 : 1;
+    const litPath = (p < 0.03 || p > 0.97)
+      ? ''
+      : (Math.abs(p - 0.5) < 0.03)
+        ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="currentColor" stroke-width="1.4"/>`
+        : `<path d="M ${cx} ${cy - r} A ${r} ${r} 0 0 ${sweepRight} ${cx} ${cy + r} A ${rx.toFixed(1)} ${r} 0 0 ${sweepInner} ${cx} ${cy - r} Z" fill="currentColor" opacity="0.88"/>`;
+    return `<svg class="almanac-moon-svg" viewBox="0 0 22 22"><circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="currentColor" stroke-width="1.3"/>${litPath}</svg>`;
+  }
+
+  function renderBspNode(node, container, w, h) {
+    if (!node.dir) {
+      const leaf = document.createElement('div');
+      leaf.className = 'mod-leaf' + (state.selectedLeafId === node.id ? ' is-selected' : '');
+      leaf.dataset.leafId = node.id;
+      renderLeafContent(leaf, node, w, h);
+
+      let pressTimer = null;
+      leaf.addEventListener('pointerdown', () => {
+        if (state.isEditMode) return;
+        pressTimer = setTimeout(() => { pressTimer = null; setEditMode(true, node.id); playSfx('snap'); showToast('組版モードON'); }, 460);
+      });
+      const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+      leaf.addEventListener('pointerup', cancelPress);
+      leaf.addEventListener('pointercancel', cancelPress);
+      leaf.addEventListener('pointermove', cancelPress);
+      leaf.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (state.isEditMode) { state.selectedCore = false; state.selectedLeafId = node.id; updateSelectionUi(); playSfx('tap'); return; }
+        if (node.type === 'shelf') return;
+        openLeafViewer(leaf, node);
+      });
+      container.appendChild(leaf);
+      return;
+    }
+
+    const splitEl = document.createElement('div'); splitEl.className = `bsp-split dir-${node.dir}`;
+    const isV = node.dir === 'v', r = Math.max(0.2, Math.min(0.8, node.ratio));
+    const sA = isV ? w * r : h * r, sB = isV ? w * (1 - r) : h * (1 - r);
+    const bA = document.createElement('div'); bA.className = 'bsp-branch'; bA.style.flex = `${r} 1 0%`;
+    const rule = document.createElement('div'); rule.className = 'bsp-rule';
+    const bB = document.createElement('div'); bB.className = 'bsp-branch'; bB.style.flex = `${1 - r} 1 0%`;
+
+    rule.addEventListener('pointerdown', (e) => {
+      if (!state.isEditMode) return;
+      e.stopPropagation(); e.preventDefault(); rule.setPointerCapture(e.pointerId);
+      const rect = splitEl.getBoundingClientRect(), total = isV ? rect.width : rect.height, origin = isV ? rect.left : rect.top;
+      const startRatio = node.ratio;
+      let lastSnap = null, pushed = false;
+      const onMove = (ev) => {
+        if (!pushed) { pushLayoutUndo(); pushed = true; }
+        let nextR = Math.max(0.2, Math.min(0.8, ((isV ? ev.clientX : ev.clientY) - origin) / total));
+        for (const sn of [0.333, 0.382, 0.5, 0.618, 0.667]) {
+          if (Math.abs(nextR - sn) < 0.022) { nextR = sn; if (lastSnap !== sn) { lastSnap = sn; playSfx('snap'); } break; }
+        }
+        node.ratio = nextR; bA.style.flex = `${nextR} 1 0%`; bB.style.flex = `${1 - nextR} 1 0%`;
+      };
+      const onUp = () => {
+        rule.removeEventListener('pointermove', onMove); rule.removeEventListener('pointerup', onUp); rule.removeEventListener('pointercancel', onUp);
+        saveState(); renderBoard(false);
+      };
+      rule.addEventListener('pointermove', onMove); rule.addEventListener('pointerup', onUp); rule.addEventListener('pointercancel', onUp);
+    });
+
+    renderBspNode(node.a, bA, isV ? sA : w, isV ? h : sA);
+    renderBspNode(node.b, bB, isV ? sB : w, isV ? h : sB);
+    splitEl.appendChild(bA); splitEl.appendChild(rule); splitEl.appendChild(bB);
+    container.appendChild(splitEl);
+  }
+
+  function renderBoard(animateGC = false) {
+    liveCanvases.clocks = []; liveCanvases.weathers = [];
+    const rect = boardWrap.getBoundingClientRect();
+    const W = Math.max(240, rect.width), H = Math.max(240, rect.height);
+    boardEl.innerHTML = '';
+
+    const curCoreMode = getBoardCoreMode();
+    const curCoreRatio = getBoardCoreRatio();
+    const plates = computeGoldenPlates(W, H, getBoardDensity(), curCoreMode, curCoreRatio);
+    plates.forEach((p, idx) => {
+      const el = document.createElement('section');
+      el.className = 'macro-plate' + (p.isCore ? ' is-core' : '') + (p.isCore && state.isEditMode && state.selectedCore ? ' is-selected' : '');
+      el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; el.style.width = `${p.w}px`; el.style.height = `${p.h}px`;
+      if (animateGC) {
+        el.classList.add('is-gc-enter');
+        el.style.setProperty('--gc-delay', `${idx * 55}ms`);
+        el.addEventListener('animationend', () => { el.classList.remove('is-gc-enter'); el.style.transform = 'none'; }, { once: true });
+      }
+      if (p.isCore) {
+        const minS = Math.min(p.w, p.h);
+        const isMicro = minS < 66, isCompact = !isMicro && (p.w < 115 || p.h < 105);
+        if (isCompact) el.classList.add('core-compact');
+        if (isMicro) el.classList.add('core-micro');
+
+        // Draggable border handle along the seam between editable plates and Black Core
+        const rule = document.createElement('div');
+        rule.className = 'core-resize-rule ' + (p.coreSplitVert ? 'is-v' : 'is-h');
+        rule.title = 'ドラッグして黒い核のサイズを変更';
+        let cDrag = null;
+        rule.addEventListener('pointerdown', (ev) => {
+          if (!state.isEditMode) return;
+          ev.stopPropagation();
+          rule.setPointerCapture(ev.pointerId);
+          pushLayoutUndo();
+          const curSz = p.coreSplitVert ? p.w : p.h;
+          const span = Math.max(120, p.coreSpan || (p.coreSplitVert ? W : H));
+          cDrag = { id: ev.pointerId, startPos: p.coreSplitVert ? ev.clientX : ev.clientY, startSz: curSz, span, vert: Boolean(p.coreSplitVert) };
+        });
+        rule.addEventListener('pointermove', (ev) => {
+          if (!cDrag || cDrag.id !== ev.pointerId) return;
+          ev.stopPropagation();
+          const delta = (cDrag.vert ? ev.clientX : ev.clientY) - cDrag.startPos;
+          const newSz = cDrag.startSz - delta;
+          const newRatio = Math.max(0.08, Math.min(0.62, newSz / cDrag.span));
+          setBoardCoreRatio(newRatio);
+          renderBoard(false);
+        });
+        const endCoreDrag = (ev) => {
+          if (!cDrag || cDrag.id !== ev.pointerId) return;
+          cDrag = null;
+          saveState();
+          playSfx('snap');
+        };
+        rule.addEventListener('pointerup', endCoreDrag);
+        rule.addEventListener('pointercancel', endCoreDrag);
+        el.appendChild(rule);
+
+        const inner = document.createElement('div'); inner.className = 'core-inner';
+        inner.appendChild(createCoreEmblemSvg(isMicro ? Math.min(24, minS - 14) : (isCompact ? 26 : 36)));
+        const lbl = document.createElement('div'); lbl.className = 'core-folio-label'; lbl.textContent = `FOLIO ${String(state.depth + 1).padStart(2, '0')}`;
+        const sub = document.createElement('div'); sub.className = 'core-sub'; sub.textContent = 'ROLL · CASCADE';
+        const editAct = document.createElement('div'); editAct.className = 'core-edit-actions';
+        const btnMini = document.createElement('button'); btnMini.type = 'button'; btnMini.className = 'core-edit-btn';
+        btnMini.textContent = (curCoreMode === 'mini' || curCoreRatio !== null) ? '標準に戻す' : '極小化';
+        btnMini.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          pushLayoutUndo();
+          if (curCoreMode === 'mini' || curCoreRatio !== null) {
+            setBoardCoreMode('auto');
+            setBoardCoreRatio(null);
+            showToast('黒い核を標準サイズに戻しました', true);
+          } else {
+            setBoardCoreMode('mini');
+            showToast('黒い核を極小化しました', true);
+          }
+          saveState(); playSfx('snap'); renderBoard(false);
+        });
+        const btnHide = document.createElement('button'); btnHide.type = 'button'; btnHide.className = 'core-edit-btn danger';
+        btnHide.textContent = '✕ 隠す(全面)';
+        btnHide.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          pushLayoutUndo();
+          state.selectedCore = false;
+          setBoardCoreMode('hidden');
+          saveState(); playSfx('snap'); renderBoard(false);
+          showToast('黒い核を非表示にしました（下部バー「◯ 核」で復元可）', true);
+        });
+        editAct.appendChild(btnMini); editAct.appendChild(btnHide);
+        inner.appendChild(lbl); inner.appendChild(sub); inner.appendChild(editAct); el.appendChild(inner);
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (state.isEditMode) {
+            state.selectedCore = true;
+            state.selectedLeafId = null;
+            updateSelectionUi();
+            playSfx('tap');
+            showToast('黒い核を選択中：境界線をスライドしてサイズ変更できます');
+            return;
+          }
+          diveToDepth(state.depth + 1, el);
+        });
+      } else {
+        renderBspNode(getPlateTree(state.depth, idx), el, p.w, p.h);
+      }
+      boardEl.appendChild(el);
+    });
+
+    requestAnimationFrame(() => liveCanvases.weathers.forEach(item => drawWeatherCurve(item.canvas, item.seed, null, item.hpa)));
+    updateHeaderUi(); const _vd = document.getElementById("valDensity"); if (_vd) _vd.textContent = `${getBoardDensity()} Plates`;
+    updateSelectionUi();
+  }
+
+  function updateHeaderUi() {
+    const f2 = String(state.depth).padStart(2, '0');
+    document.getElementById('metaFolio').textContent = `FOLIO ${f2}`;
+    document.getElementById('stripFolioNum').textContent = f2;
+    const baseSec = EDITION_NAMES[state.depth] || `第${state.depth}面：無限新聞`;
+    const subTrail = state.boardStack.length ? ' › ' + state.boardStack.map(b => b.title).join(' › ') : '';
+    document.getElementById('editionSection').textContent = baseSec + subTrail;
+    document.getElementById('editionModeLabel').textContent =
+      state.mech === 'instant' ? '0ms' : state.mech === 'fractal' ? 'VORTEX' : state.mech === 'spiral-roll' ? 'SPIRAL' : state.mech === 'clockwork-vortex' ? 'ESCAPE' : state.mech === 'roll-cascade' ? 'CUBE' : state.mech === 'q-cascade' ? 'QUAD' : 'ROLL';
+    document.getElementById('btnUp').disabled = (state.depth === 0 && state.boardStack.length === 0);
+  }
+
+  function updateSelectionUi() {
+    document.querySelectorAll('.mod-leaf').forEach(el => el.classList.toggle('is-selected', state.isEditMode && !state.selectedCore && el.dataset.leafId === state.selectedLeafId));
+    document.querySelectorAll('.macro-plate.is-core').forEach(el => el.classList.toggle('is-selected', Boolean(state.isEditMode && state.selectedCore)));
+    document.getElementById('editBar').classList.toggle('is-open', state.isEditMode && Boolean(state.selectedLeafId || state.selectedCore));
+    ['ebSplitV', 'ebSplitH', 'ebConfig', 'ebMerge'].forEach(id => {
+      const b = document.getElementById(id);
+      if (b) b.style.opacity = (state.selectedCore || !state.selectedLeafId) ? '0.42' : '';
+    });
+    const ebCore = document.getElementById('ebCore');
+    if (ebCore) {
+      const cm = getBoardCoreMode();
+      const cr = getBoardCoreRatio();
+      ebCore.textContent = cm === 'hidden' ? '◯ 核:非表示' : (cm === 'mini' ? '◉ 核:極小' : (cr !== null ? `◉ 核:${Math.round(cr * 100)}%` : '◉ 核:標準'));
+      ebCore.classList.toggle('accent', cm === 'hidden' || Boolean(state.selectedCore));
+    }
+  }
+
+  function setEditMode(on, selectId = null) {
+    state.isEditMode = on;
+    document.body.classList.toggle('is-edit-mode', on);
+    document.getElementById('btnEdit').classList.toggle('is-edit-active', on);
+    state.selectedCore = false;
+    if (!on) state.selectedLeafId = null;
+    else if (selectId) state.selectedLeafId = selectId;
+    else { const first = document.querySelector('.mod-leaf'); state.selectedLeafId = first ? first.dataset.leafId : null; }
+    updateSelectionUi();
+  }
+
+  // =========================================================
+  // FULLSCREEN VIEWER
+  // =========================================================
+  const viewer = document.getElementById('viewer');
+  const viewerContent = document.getElementById('viewerContent');
+
+  function computeMoonAge(d) {
+    const synodic = 29.53058867;
+    const knownNew = Date.UTC(2000, 0, 6, 18, 14, 0);
+    const age = (((d.getTime() - knownNew) / 86400000) % synodic + synodic) % synodic;
+    const names = ['新月', '三日月', '上弦', '十三夜', '満月', '居待月', '下弦', '有明月'];
+    return { age: age.toFixed(1), name: names[Math.floor((age / synodic) * 8) % 8] };
+  }
+
+  function renderSolariHtml(hms) {
+    return `<div class="solari-row">${hms.split('').map(ch => ch === ':' ? `<span class="solari-colon">:</span>` : `<span class="solari-flap">${ch}</span>`).join('')}</div>`;
+  }
+
+  function drawVolvelleRing(canvas, angleDeg) {
+    // v17: Copperplate Astrolabe Vernier Ring via InkEngine
+    const s = 256, dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = s * dpr; canvas.height = s * dpr;
+    canvas.style.width = `${s}px`; canvas.style.height = `${s}px`;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, s, s);
+    const st = getComputedStyle(document.body);
+    const ink = st.getPropertyValue('--ink').trim();
+    const gold = st.getPropertyValue('--accent-gold').trim();
+    const ox = st.getPropertyValue('--accent-oxblood').trim();
+    const cx = s / 2, cy = s / 2, rOut = 123, rMid = 116, rIn = 100;
+
+    InkEngine.circle(ctx, cx, cy, rOut, { width: 1.35, passes: 2, wobble: 0.42, color: ink, steps: 96 });
+    InkEngine.circle(ctx, cx, cy, rMid, { width: 0.55, passes: 1, wobble: 0.25, color: ink, steps: 96 });
+    InkEngine.circle(ctx, cx, cy, rIn, { width: 0.95, passes: 2, wobble: 0.35, color: gold, steps: 96 });
+
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2 - Math.PI / 2;
+      const major = i % 6 === 0;
+      const midTick = i % 3 === 0;
+      const rStart = major ? rIn : (midTick ? rIn + 6 : rIn + 11);
+      InkEngine.hairline(ctx, cx + Math.cos(a) * rStart, cy + Math.sin(a) * rStart, cx + Math.cos(a) * rOut, cy + Math.sin(a) * rOut, {
+        width: major ? 1.25 : 0.55, passes: major ? 2 : 1, jitter: 0.16, segs: 2, color: major ? ox : ink
+      });
+      if (major) {
+        ctx.save();
+        ctx.translate(cx + Math.cos(a) * (rIn + 9.5), cy + Math.sin(a) * (rIn + 9.5));
+        ctx.rotate(a + Math.PI / 2);
+        ctx.fillStyle = ink; ctx.font = '700 8px Georgia, serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(i * 5).padStart(2, '0') + '°', 0, 0);
+        ctx.restore();
+      }
+    }
+    // 4 cardinal vernier pointer triangles
+    for (let q = 0; q < 4; q++) {
+      const a = (q / 4) * Math.PI * 2 - Math.PI / 2;
+      ctx.fillStyle = ox;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * (rIn - 5), cy + Math.sin(a) * (rIn - 5));
+      ctx.lineTo(cx + Math.cos(a - 0.04) * (rIn + 2), cy + Math.sin(a - 0.04) * (rIn + 2));
+      ctx.lineTo(cx + Math.cos(a + 0.04) * (rIn + 2), cy + Math.sin(a + 0.04) * (rIn + 2));
+      ctx.closePath();
+      ctx.fill();
+    }
+    InkEngine.crispAlphaPass(ctx, canvas.width, canvas.height);
+    canvas.style.transform = `rotate(${angleDeg}deg)`;
+  }
+
+  function drawInteractiveBarograph(canvas, seed, baseTemp, baseHpa, scrubRatio = 1) {
+    // v17: Fullscreen 1-Bit Scientific Pen-Plotter Barograph (Arrowed Axes + Cross-Hatch + Live Dashed Projections)
+    const parent = canvas.parentElement || canvas;
+    const w = Math.max(220, Math.floor(parent.clientWidth - 16));
+    const h = Math.max(160, Math.floor(parent.clientHeight - 16));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const st = getComputedStyle(document.body);
+    const ink = st.getPropertyValue('--ink').trim();
+    const ox = st.getPropertyValue('--accent-oxblood').trim();
+    const gold = st.getPropertyValue('--accent-gold').trim();
+    const padL = 42, padR = 18, padT = 18, padB = 26;
+    const pw = w - padL - padR, ph = h - padT - padB;
+
+    // Fine broken reference mesh (replaces muddy solid grey grid)
+    ctx.save();
+    ctx.setLineDash([1.5, 4.5]);
+    ctx.strokeStyle = ink; ctx.globalAlpha = 0.62; ctx.lineWidth = 0.52;
+    const hpaNum = parseFloat(baseHpa) || 1018.0;
+    for (let i = 0; i <= 4; i++) {
+      const gy = padT + (ph * i) / 4;
+      ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(w - padR, gy); ctx.stroke();
+    }
+    for (let idx = 1; idx <= 4; idx++) {
+      const gx = padL + (pw * idx) / 4;
+      ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, h - padB); ctx.stroke();
+    }
+    ctx.restore();
+
+    // Sharp arrowed pen-plotter Y & X coordinate axes + Origin O + axis labels
+    InkEngine.arrowAxis(ctx, padL, h - padB + 4, padL, padT - 10, { color: ink, width: 1.0, headLen: 6.5, ticks: 8, tickSize: -3.5 });
+    InkEngine.arrowAxis(ctx, padL - 4, h - padB, w - padR + 10, h - padB, { color: ink, width: 1.0, headLen: 6.5, ticks: 8, tickSize: 3.5 });
+
+    const baseLive = (state.liveWeather && Array.isArray(state.liveWeather.series24h) && state.liveWeather.series24h.length >= 6) ? state.liveWeather.series24h : null;
+    const liveSeries = baseLive ? baseLive.slice() : null;
+    if (liveSeries && Number.isFinite(hpaNum) && hpaNum > 850 && hpaNum < 1100) {
+      liveSeries[liveSeries.length - 1] = hpaNum;
+    }
+    let sMid = hpaNum, span = 8;
+    if (liveSeries) {
+      const sMax = Math.max(...liveSeries, hpaNum);
+      const sMin = Math.min(...liveSeries, hpaNum);
+      const padV = Math.max(1.5, (sMax - sMin) * 0.25);
+      const yMaxI = Math.ceil(sMax + padV);
+      const yMinI = Math.floor(sMin - padV);
+      span = Math.max(4, yMaxI - yMinI);
+      if (span % 2 !== 0) span += 1;
+      sMid = yMinI + span / 2;
+    }
+
+    ctx.font = '700 9px Georgia, serif'; ctx.fillStyle = ink; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (let i = 0; i <= 4; i++) {
+      const gy = padT + (ph * i) / 4;
+      const axisVal = sMid + span * (0.5 - i / 4);
+      ctx.fillText(axisVal.toFixed(1).replace(/\.0$/, ''), padL - 7, gy);
+    }
+    ctx.font = 'italic 700 9px Georgia, serif';
+    ctx.fillText('hPa', padL - 7, padT - 9);
+    ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+    ctx.fillText('O', padL - 8, h - padB + 6);
+
+    ctx.font = '700 9px Georgia, serif'; ctx.textBaseline = 'top';
+    const xTicks = liveSeries ? ['-24h', '-18h', '-12h', '-6h', 'NOW'] : ['00h', '06h', '12h', '18h', '24h'];
+    xTicks.forEach((lbl, idx) => {
+      const gx = padL + (pw * idx) / 4;
+      if (idx === 0) {
+        ctx.textAlign = 'left';
+        ctx.fillText(lbl, gx + 4, h - padB + 6);
+      } else if (idx === xTicks.length - 1) {
+        ctx.textAlign = 'right';
+        ctx.fillText(lbl, gx, h - padB + 6);
+      } else {
+        ctx.textAlign = 'center';
+        ctx.fillText(lbl, gx, h - padB + 6);
+      }
+    });
+
+    const pts = [];
+    if (liveSeries) {
+      const N = liveSeries.length - 1;
+      for (let i = 0; i <= N; i++) {
+        const t = i / N;
+        const hpa = liveSeries[i];
+        const norm = Math.max(0.04, Math.min(0.96, 0.5 + (hpa - sMid) / span));
+        pts.push({ x: padL + t * pw, y: padT + (1 - norm) * ph, hpa, temp: Number(baseTemp) - 1.5 + Math.sin(t * Math.PI) * 3.0, hr: Math.round(t * 24) });
+      }
+    } else {
+      for (let i = 0; i <= 24; i++) {
+        const t = i / 24;
+        const v = 0.48 + 0.30 * Math.sin(t * 2.7 + seed) + 0.09 * Math.cos(t * 5.6 + seed);
+        const clamped = Math.max(0.12, Math.min(0.9, v));
+        pts.push({ x: padL + t * pw, y: padT + (1 - clamped) * ph, hpa: hpaNum - 4 + clamped * 8, temp: Number(baseTemp) - 2 + Math.sin(t * Math.PI) * 4.5, hr: i });
+      }
+    }
+
+    // 1-bit dual-angle cross-hatching + stippling beneath curve
+    ctx.save(); ctx.beginPath(); ctx.moveTo(pts[0].x, h - padB);
+    pts.forEach(p => ctx.lineTo(p.x, p.y)); ctx.lineTo(pts[pts.length - 1].x, h - padB); ctx.closePath(); ctx.clip();
+    ctx.strokeStyle = ink; ctx.globalAlpha = 0.65; ctx.lineWidth = 0.55;
+    for (let x = -h; x < w + h; x += 7) { ctx.beginPath(); ctx.moveTo(x, h); ctx.lineTo(x + h, 0); ctx.stroke(); }
+    ctx.globalAlpha = 0.52;
+    for (let x = -h; x < w + h; x += 14) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + h, h); ctx.stroke(); }
+    ctx.globalAlpha = 0.85;
+    for (let i = 0; i < pts.length; i += 2) InkEngine.stippleDots(ctx, pts[i].x, pts[i].y + 2, 16, 18, 8, ink, seed * 13 + i);
+    ctx.restore();
+
+    // 3-pass overlapping pen-plotter curve
+    InkEngine.curve(ctx, pts.map(p => [p.x, p.y]), { width: 0.92, passes: 3, spread: 1.0, color: ink });
+
+    // Scrubbed target reticle + live dashed perpendicular projections to X and Y axes
+    const sIdx = Math.max(0, Math.min(pts.length - 1, Math.round(scrubRatio * (pts.length - 1))));
+    const sp = pts[sIdx];
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = ox; ctx.lineWidth = 0.95;
+    ctx.beginPath();
+    ctx.moveTo(sp.x, sp.y); ctx.lineTo(sp.x, h - padB);
+    ctx.moveTo(sp.x, sp.y); ctx.lineTo(padL, sp.y);
+    ctx.stroke();
+    ctx.restore();
+
+    // Double concentric ink target reticle + crosshair
+    InkEngine.circle(ctx, sp.x, sp.y, 7.2, { width: 0.85, passes: 1, wobble: 0.2, color: ox, steps: 28 });
+    InkEngine.hairline(ctx, sp.x - 10, sp.y, sp.x + 10, sp.y, { width: 0.65, jitter: 0.1, segs: 2, color: ox });
+    InkEngine.hairline(ctx, sp.x, sp.y - 10, sp.x, sp.y + 10, { width: 0.65, jitter: 0.1, segs: 2, color: ox });
+    ctx.fillStyle = gold; ctx.strokeStyle = ox; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(sp.x, sp.y, 3.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    InkEngine.crispAlphaPass(ctx, canvas.width, canvas.height);
+    return sp;
+  }
+
+  let volvelleAngle = 0;
+
+  function diveToSubBoard(targetId, title, originEl = null) {
+    runPythagoraAndCascade(originEl, () => {
+      state.boardStack.push({ id: targetId, title: title || 'SUB-FOLIO' });
+      state.selectedLeafId = null;
+      renderBoard(state.mech === 'gc-roll');
+    });
+  }
+  function goUpLevel() {
+    if (state.boardStack.length > 0) {
+      runPythagoraAndCascade(null, () => {
+        state.boardStack.pop();
+        state.selectedLeafId = null;
+        renderBoard(state.mech === 'gc-roll');
+      });
+      return;
+    }
+    if (state.depth > 0) stepRootFolio(-1, null);
+  }
+
+  function openLeafViewer(originEl, node) {
+    if (node.type === 'portal') {
+      const cfg = node.config || (node.config = {});
+      if (!cfg.targetId) cfg.targetId = 'sub_' + nextId();
+      saveState();
+      diveToSubBoard(cfg.targetId, cfg.title || 'SUB-FOLIO', originEl);
+      return;
+    }
+    runPythagoraAndCascade(originEl, () => {
+      const cfg = node.config || {};
+      const isPhoto = node.type === 'photo';
+      viewer.classList.toggle('is-photo-mode', isPhoto);
+      viewer.classList.remove('is-closing');
+      document.getElementById('viewerTag').textContent = `FOLIO ${String(state.depth).padStart(2, '0')}`;
+      document.getElementById('viewerPage').textContent = node.type.toUpperCase();
+
+      const oldFlt = document.getElementById('photoFltBar');
+      if (oldFlt) oldFlt.remove();
+
+      if (isPhoto) {
+        document.getElementById('viewerKicker').textContent = cfg.caption || 'PHOTOGRAVURE';
+        document.getElementById('viewerHint').textContent = 'タップでUI非表示 / 下部で印刷モード切替 / ↓で戻る';
+        viewerContent.innerHTML = `<img id="viewerPhotoImg" class="viewer-photo-img flt-original" alt="">`;
+        PhotoVault.resolve(cfg.src || '', document.getElementById('viewerPhotoImg'), makeSpecimenDataUrl(cfg.seed || 0));
+        const bar = document.createElement('div');
+        bar.className = 'photo-filter-bar'; bar.id = 'photoFltBar';
+        bar.innerHTML = `<button class="photo-flt-btn is-active" data-f="original" type="button">原画</button><button class="photo-flt-btn" data-f="halftone" type="button">網点</button><button class="photo-flt-btn" data-f="etching" type="button">銅版</button>`;
+        bar.querySelectorAll('.photo-flt-btn').forEach(b => b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const img = document.getElementById('viewerPhotoImg');
+          if (img) img.className = `viewer-photo-img flt-${b.dataset.f}`;
+          bar.querySelectorAll('.photo-flt-btn').forEach(x => x.classList.toggle('is-active', x === b));
+          playSfx('snap');
+        }));
+        viewer.appendChild(bar);
+      } else if (node.type === 'app') {
+        document.getElementById('viewerKicker').textContent = 'APPLICATION';
+        document.getElementById('viewerHint').textContent = '↓フリックで戻る';
+        viewerContent.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:54vh;gap:14px;text-align:center;"><div class="sq-tile" style="--sq-size:84px"><span class="sq-tile-glyph">${escapeHtml(cfg.glyph || 'A')}</span></div><h2 style="font-family:var(--font-wood);font-size:26px;margin:0">${escapeHtml(cfg.name || 'APP')}</h2>${cfg.url ? `<a class="action-btn primary" href="${escapeAttr(cfg.url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;padding:10px 20px;">リンクを開く ↗</a>` : ''}</div>`;
+      } else if (node.type === 'clock') {
+        document.getElementById('viewerKicker').textContent = 'CHRONOMETER · VOLVELLE';
+        document.getElementById('viewerHint').textContent = '外周リングを指で回せます / ↓フリックで戻る';
+        const now = new Date();
+        const moon = computeMoonAge(now);
+        const hms = now.toTimeString().slice(0, 8);
+        viewerContent.innerHTML = `
+          <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:58vh;gap:16px;">
+            <div class="volvelle-wrap" id="volvelleWrap">
+              <canvas id="volvelleRing" class="volvelle-ring"></canvas>
+              <canvas id="viewerClockCanvas"></canvas>
+            </div>
+            <div data-live-clock="solari">${renderSolariHtml(hms)}</div>
+            <div class="viewer-meta-grid">
+              <div class="viewer-meta-cell"><div class="viewer-meta-lbl">月齢 · MOON</div><div class="viewer-meta-val">${moon.name} (${moon.age})</div></div>
+              <div class="viewer-meta-cell"><div class="viewer-meta-lbl">方位盤 · DIAL</div><div class="viewer-meta-val" id="volvelleDegVal">${Math.round(((volvelleAngle % 360) + 360) % 360)}°</div></div>
+              <div class="viewer-meta-cell"><div class="viewer-meta-lbl">日出 / 日入</div><div class="viewer-meta-val">07:01 / 16:41</div></div>
+            </div>
+          </div>`;
+        drawVictorianClock(document.getElementById('viewerClockCanvas'), 188, now);
+        const vRing = document.getElementById('volvelleRing');
+        drawVolvelleRing(vRing, volvelleAngle);
+        const vWrap = document.getElementById('volvelleWrap');
+        let lastAng = null, lastTick = Math.floor(volvelleAngle / 15);
+        vWrap.addEventListener('pointerdown', (e) => {
+          e.stopPropagation(); vWrap.setPointerCapture(e.pointerId);
+          const r = vWrap.getBoundingClientRect();
+          lastAng = Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
+        });
+        vWrap.addEventListener('pointermove', (e) => {
+          if (lastAng === null) return;
+          e.stopPropagation();
+          const r = vWrap.getBoundingClientRect();
+          const ang = Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
+          let delta = ang - lastAng;
+          if (delta > 180) delta -= 360; if (delta < -180) delta += 360;
+          volvelleAngle += delta; lastAng = ang;
+          vRing.style.transform = `rotate(${volvelleAngle}deg)`;
+          const norm = Math.round(((volvelleAngle % 360) + 360) % 360);
+          const degEl = document.getElementById('volvelleDegVal');
+          if (degEl) degEl.textContent = `${norm}°`;
+          const curTick = Math.floor(volvelleAngle / 15);
+          if (curTick !== lastTick) { lastTick = curTick; playSfx('snap'); }
+        });
+        const endVol = () => { lastAng = null; };
+        vWrap.addEventListener('pointerup', endVol); vWrap.addEventListener('pointercancel', endVol);
+      } else if (node.type === 'weather') {
+        document.getElementById('viewerKicker').textContent = `BAROGRAPH · ${cfg.city || 'TOYAMA'}`;
+        document.getElementById('viewerHint').textContent = 'グラフを指でなぞって時刻別計測 / ↓フリックで戻る';
+        viewerContent.innerHTML = `
+          <h2 style="font-family:var(--font-wood);font-size:30px;margin:0 0 6px">${escapeHtml(String(cfg.temp ?? 9))}°C · ${escapeHtml(String(cfg.hpa || '1018.4'))} hPa</h2>
+          <p style="font-size:13.5px;margin:0 0 12px;color:var(--ink-soft)">${escapeHtml(cfg.note || '')}</p>
+          <div class="baro-readout"><span id="baroHrLbl">24:00 OBSERVATION</span><span id="baroValLbl">${escapeHtml(String(cfg.temp ?? 9))}°C · ${escapeHtml(String(cfg.hpa || '1018.4'))} hPa</span></div>
+          <div class="baro-box" id="baroBox"><canvas id="viewerWxCanvas" style="width:100%;height:100%"></canvas></div>`;
+        requestAnimationFrame(() => {
+          const cv = document.getElementById('viewerWxCanvas');
+          const box = document.getElementById('baroBox');
+          const updateScrub = (ratio) => {
+            const sp = drawInteractiveBarograph(cv, cfg.seed || 1, cfg.temp ?? 9, cfg.hpa || '1018.4', ratio);
+            const hasLive = !!(state.liveWeather && Array.isArray(state.liveWeather.series24h) && state.liveWeather.series24h.length >= 6);
+            const hrText = hasLive
+              ? (sp.hr >= 24 ? 'NOW · 実測観測' : `-${24 - sp.hr}h · 実測観測`)
+              : `${String(sp.hr).padStart(2, '0')}:00 OBSERVATION`;
+            document.getElementById('baroHrLbl').textContent = hrText;
+            document.getElementById('baroValLbl').textContent = `${sp.temp.toFixed(1)}°C · ${sp.hpa.toFixed(1)} hPa`;
+          };
+          updateScrub(0.75);
+          let dragging = false, lastHr = -1;
+          const handlePt = (e) => {
+            const r = box.getBoundingClientRect();
+            const ratio = Math.max(0, Math.min(1, (e.clientX - r.left - 40) / Math.max(40, r.width - 54)));
+            const hr = Math.round(ratio * 24);
+            if (hr !== lastHr) { lastHr = hr; playSfx('tap'); }
+            updateScrub(ratio);
+          };
+          box.addEventListener('pointerdown', (e) => { e.stopPropagation(); dragging = true; box.setPointerCapture(e.pointerId); handlePt(e); });
+          box.addEventListener('pointermove', (e) => { if (dragging) { e.stopPropagation(); handlePt(e); } });
+          const endBaro = () => { dragging = false; };
+          box.addEventListener('pointerup', endBaro); box.addEventListener('pointercancel', endBaro);
+        });
+      } else if (node.type === 'memo') {
+        document.getElementById('viewerKicker').textContent = cfg.title || 'TELEGRAM · 三行電報';
+        document.getElementById('viewerHint').textContent = '↓フリックで戻る';
+        if (!Array.isArray(cfg.items)) cfg.items = [];
+        const renderFullMemo = () => {
+          viewerContent.innerHTML = `
+            <div style="display:flex;flex-direction:column;gap:10px;max-width:560px;margin:0 auto">
+              <div style="display:flex;gap:6px">
+                <input class="field-input" id="vMemoIn" type="text" placeholder="新しい覚書・タスクを入力…" style="flex:1">
+                <button class="action-btn primary" id="vMemoAdd" type="button" style="width:auto;padding:8px 14px">追加</button>
+              </div>
+              <div id="vMemoList" style="display:flex;flex-direction:column;gap:6px"></div>
+              <button class="action-btn" id="vMemoClearDone" type="button">完了済みを一括整理</button>
+            </div>`;
+          const list = viewerContent.querySelector('#vMemoList');
+          cfg.items.forEach(it => {
+            const row = document.createElement('div');
+            row.className = 'memo-row' + (it.done ? ' is-done' : '');
+            row.style.fontSize = '14px'; row.style.padding = '7px 4px';
+            row.innerHTML = `<input class="memo-chk" type="checkbox" ${it.done ? 'checked' : ''}><span class="memo-txt">${escapeHtml(it.text || '')}</span><button class="memo-del" type="button">×</button>`;
+            row.querySelector('.memo-chk').addEventListener('change', (ev) => { it.done = ev.target.checked; saveState(); renderBoard(false); renderFullMemo(); });
+            row.querySelector('.memo-txt').addEventListener('click', () => { it.done = !it.done; saveState(); renderBoard(false); renderFullMemo(); });
+            row.querySelector('.memo-del').addEventListener('click', () => { cfg.items = cfg.items.filter(x => x.id !== it.id); saveState(); renderBoard(false); renderFullMemo(); });
+            list.appendChild(row);
+          });
+          const addNow = () => {
+            const inp = viewerContent.querySelector('#vMemoIn');
+            const v = (inp.value || '').trim();
+            if (!v) return;
+            cfg.items.unshift({ id: nextId(), text: v, done: false });
+            saveState(); renderBoard(false); renderFullMemo(); playSfx('musica', 3);
+          };
+          viewerContent.querySelector('#vMemoAdd').addEventListener('click', addNow);
+          viewerContent.querySelector('#vMemoIn').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') addNow(); });
+          viewerContent.querySelector('#vMemoClearDone').addEventListener('click', () => {
+            cfg.items = cfg.items.filter(x => !x.done);
+            saveState(); renderBoard(false); renderFullMemo(); showToast('完了済みの覚書を整理しました');
+          });
+        };
+        renderFullMemo();
+      } else if (node.type === 'phonograph') {
+        document.getElementById('viewerKicker').textContent = 'PHONOGRAPH · 蓄音機';
+        document.getElementById('viewerHint').textContent = '↓フリックで戻る';
+        const renderPhonoView = () => {
+          const m = (HAS_ANDROID_BRIDGE && androidMediaState.active) ? androidMediaState : (cfg.demoTrack && cfg.demoTrack.active ? cfg.demoTrack : null);
+          if (!m) {
+            viewerContent.innerHTML = `
+              <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:52vh;gap:14px;text-align:center">
+                <svg width="64" height="64" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="16" cy="16" r="12"/><circle cx="16" cy="16" r="7" stroke-dasharray="2 2"/><circle cx="16" cy="16" r="2.5" fill="currentColor"/><line x1="25" y1="6" x2="18.5" y2="14.5"/></svg>
+                <div style="font-family:var(--font-wood);font-size:20px;letter-spacing:0.06em">SILENT TURNTABLE</div>
+                <div style="font-family:var(--font-jp);font-size:13px;color:var(--ink-muted)">現在再生中のトラックはありません</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                  ${HAS_ANDROID_BRIDGE ? `<button class="action-btn primary" id="vPhonoPerm" type="button" style="width:auto;padding:8px 14px">通知・音楽連携を許可</button>` : ''}
+                  <button class="action-btn" id="vPhonoEdit" type="button" style="width:auto;padding:8px 14px">この枠を編集</button>
+                </div>
+              </div>`;
+            viewerContent.querySelector('#vPhonoPerm')?.addEventListener('click', () => window.AndroidBridge?.openNotificationSettings?.());
+            viewerContent.querySelector('#vPhonoEdit')?.addEventListener('click', () => { closeViewer(); state.selectedLeafId = node.id; updateSelectionUi(); openModInspector(node.id); });
+            return;
+          }
+          const pct = m.durationMs > 0 ? Math.max(0, Math.min(100, Math.round((m.positionMs / m.durationMs) * 100))) : 0;
+          viewerContent.innerHTML = `
+            <div style="display:flex;flex-direction:column;align-items:center;gap:14px;max-width:440px;margin:0 auto;padding:12px 0;text-align:center">
+              <div style="width:180px;height:180px;border:2px solid var(--rule-strong);background:var(--paper-card);display:flex;align-items:center;justify-content:center">
+                <canvas id="vPhonoCanvas" style="width:100%;height:100%;display:block;image-rendering:pixelated"></canvas>
+              </div>
+              <div style="width:100%">
+                <div style="font-family:var(--font-jp);font-size:20px;font-weight:700;line-height:1.3">${escapeHtml(m.title || 'UNTITLED')}</div>
+                <div style="font-family:var(--font-cond);font-size:13px;color:var(--ink-muted);margin-top:4px">${escapeHtml(m.artist || '')}${m.album ? ' · ' + escapeHtml(m.album) : ''}</div>
+                ${m.durationMs > 0 ? `<div class="phono-prog" style="height:6px;margin-top:10px"><div class="phono-prog-fill" style="width:${pct}%"></div></div>` : ''}
+              </div>
+              <div class="phono-ctrl-row" style="width:100%;gap:8px">
+                <button class="phono-btn" id="vPhPrev" type="button" style="min-height:44px;font-size:16px">⏮</button>
+                <button class="phono-btn is-play" id="vPhPlay" type="button" style="min-height:44px;font-size:16px">${m.isPlaying ? '❚❚' : '▶'}</button>
+                <button class="phono-btn" id="vPhNext" type="button" style="min-height:44px;font-size:16px">⏭</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                ${HAS_ANDROID_BRIDGE ? `<button class="action-btn" id="vPhOpen" type="button" style="width:auto;padding:8px 14px">再生アプリを開く ↗</button>` : ''}
+                <button class="action-btn" id="vPhEdit" type="button" style="width:auto;padding:8px 14px">この枠を編集</button>
+              </div>
+            </div>`;
+          const cv = viewerContent.querySelector('#vPhonoCanvas');
+          if (cv) {
+            if (m.artDataUrl) drawHalftoneImageToCanvas(cv, m.artDataUrl, 160);
+            else drawWoodcutSolar(cv, 160, 7);
+          }
+          viewerContent.querySelector('#vPhPrev')?.addEventListener('click', () => { if (HAS_ANDROID_BRIDGE) window.AndroidBridge?.mediaPrev?.(); playSfx('tap'); });
+          viewerContent.querySelector('#vPhPlay')?.addEventListener('click', () => {
+            if (HAS_ANDROID_BRIDGE) window.AndroidBridge?.mediaPlayPause?.();
+            else if (cfg.demoTrack) { cfg.demoTrack.isPlaying = !cfg.demoTrack.isPlaying; renderBoard(false); renderPhonoView(); }
+            playSfx('tap');
+          });
+          viewerContent.querySelector('#vPhNext')?.addEventListener('click', () => { if (HAS_ANDROID_BRIDGE) window.AndroidBridge?.mediaNext?.(); playSfx('tap'); });
+          viewerContent.querySelector('#vPhOpen')?.addEventListener('click', () => window.AndroidBridge?.openMediaApp?.());
+          viewerContent.querySelector('#vPhEdit')?.addEventListener('click', () => { closeViewer(); state.selectedLeafId = node.id; updateSelectionUi(); openModInspector(node.id); });
+        };
+        renderPhonoView();
+      } else if (node.type === 'almanac') {
+        document.getElementById('viewerKicker').textContent = 'ALMANAC · 暦と予定';
+        document.getElementById('viewerHint').textContent = '↓フリックで戻る';
+        const astro = computeAlmanacAstro(new Date());
+        const evTitle = (HAS_ANDROID_BRIDGE && androidNextEvent.granted && androidNextEvent.title) ? androidNextEvent.title : (cfg.manualEvent || '直近の予定なし');
+        let evTime = cfg.manualTime || 'NEXT EVENT';
+        if (HAS_ANDROID_BRIDGE && androidNextEvent.granted && androidNextEvent.startMs) {
+          const dt = new Date(androidNextEvent.startMs);
+          evTime = androidNextEvent.allDay
+            ? `${dt.getMonth() + 1}/${dt.getDate()} 終日`
+            : `${dt.getMonth() + 1}/${dt.getDate()} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+        }
+        const loc = (HAS_ANDROID_BRIDGE && androidNextEvent.granted && androidNextEvent.location) ? androidNextEvent.location : '';
+        viewerContent.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:14px;max-width:480px;margin:0 auto;padding:10px 0">
+            <div style="display:flex;align-items:center;gap:14px;padding-bottom:12px;border-bottom:2px double var(--rule-strong)">
+              <div style="transform:scale(2.1);margin:10px 14px">${buildMoonSvg(astro.phase)}</div>
+              <div>
+                <div style="font-family:var(--font-jp);font-size:20px;font-weight:700">${escapeHtml(astro.moonLabel)}（月齢 ${astro.age.toFixed(1)}）</div>
+                <div style="font-family:var(--font-cond);font-size:13px;color:var(--ink-muted);margin-top:4px">日出 ${astro.sunrise} · 日没 ${astro.sunset}</div>
+              </div>
+            </div>
+            <div style="padding:10px 12px;border:1.5px solid var(--rule-strong);background:var(--paper-card)">
+              <div class="almanac-next-time" style="font-size:12px">${escapeHtml(evTime)}</div>
+              <div style="font-family:var(--font-jp);font-size:18px;font-weight:700;margin-top:4px">${escapeHtml(evTitle)}</div>
+              ${loc ? `<div style="font-family:var(--font-jp);font-size:12px;color:var(--ink-muted);margin-top:4px">場所：${escapeHtml(loc)}</div>` : ''}
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              ${HAS_ANDROID_BRIDGE && !androidNextEvent.granted ? `<button class="action-btn primary" id="vAlmPerm" type="button" style="width:auto;padding:8px 14px">Googleカレンダー連携を許可</button>` : ''}
+              <button class="action-btn" id="vAlmEdit" type="button" style="width:auto;padding:8px 14px">この枠を編集</button>
+            </div>
+          </div>`;
+        viewerContent.querySelector('#vAlmPerm')?.addEventListener('click', () => window.AndroidBridge?.requestCalendarPermission?.());
+        viewerContent.querySelector('#vAlmEdit')?.addEventListener('click', () => { closeViewer(); state.selectedLeafId = node.id; updateSelectionUi(); openModInspector(node.id); });
+      } else {
+        document.getElementById('viewerKicker').textContent = cfg.kicker || 'BROADSHEET';
+        document.getElementById('viewerHint').textContent = '↓フリックで戻る';
+        const renderArtView = () => {
+          const rssItems = Array.isArray(cfg.rssItems) && cfg.rssItems.length > 1 ? cfg.rssItems : null;
+          const idx = rssItems ? Math.max(0, Math.min(rssItems.length - 1, cfg.rssIdx || 0)) : 0;
+          const curLink = (cfg.link && /^https?:/i.test(cfg.link)) ? cfg.link : '';
+          const isEmptyArt = !(cfg.headline || '').trim() && !(cfg.headlineJp || '').trim() && !(cfg.body || '').trim();
+          const dispTitle = (cfg.headline || '').trim() || (isEmptyArt ? 'SILENT PRESS' : '');
+          const dispSub = (cfg.headlineJp || '').trim() || (isEmptyArt ? '未記入の記事枠' : '');
+          const dispBody = (cfg.body || '').trim() || (isEmptyArt ? 'この記事枠にはまだ本文やRSSが設定されていません。下の「この枠を編集」から見出し・本文を記入するか、「枠UI → RSS自動見出し」でニュースを購読できます。' : '');
+          viewerContent.innerHTML = `
+            <h1 style="font-family:var(--font-wood);font-size:26px;line-height:1.15;margin:0 0 6px">${escapeHtml(dispTitle)}</h1>
+            ${dispSub ? `<h2 style="font-family:var(--font-jp);font-size:18px;margin:0 0 12px;border-bottom:2px double var(--rule-strong);padding-bottom:8px">${escapeHtml(dispSub)}</h2>` : ''}
+            <div style="font-family:var(--font-jp);font-size:14.5px;line-height:1.85;column-count:${window.innerWidth > 640 ? 2 : 1};column-gap:20px;column-rule:1px solid var(--rule)">${escapeHtml(dispBody)}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--rule)">
+              ${curLink ? `<button class="action-btn primary" id="vArtOpenUrl" type="button" style="width:auto;padding:8px 16px">元記事を読む ↗</button>` : ''}
+              ${rssItems ? `<button class="action-btn" id="vRssPrev" type="button" style="width:auto;padding:8px 12px">‹ 前報</button><button class="action-btn" id="vRssNext" type="button" style="width:auto;padding:8px 12px">次報 (${idx + 1}/${rssItems.length}) ›</button>` : ''}
+              ${cfg.rssUrl ? `<button class="action-btn" id="vArtRefresh" type="button" style="width:auto;padding:8px 12px">↻ この枠を更新</button>` : ''}
+              <button class="action-btn" id="vArtEdit" type="button" style="width:auto;padding:8px 12px">この枠を編集</button>
+            </div>`;
+          viewerContent.querySelector('#vArtOpenUrl')?.addEventListener('click', () => launchNativeOrUrl(curLink, dispTitle, ''));
+          viewerContent.querySelector('#vArtRefresh')?.addEventListener('click', async () => {
+            const ok = await syncRssFeed(false, node);
+            if (ok) renderArtView();
+          });
+          viewerContent.querySelector('#vArtEdit')?.addEventListener('click', () => {
+            closeViewer();
+            state.selectedLeafId = node.id;
+            updateSelectionUi();
+            openModInspector(node.id);
+          });
+          if (rssItems) {
+            const step = (d) => {
+              const ni = (idx + d + rssItems.length) % rssItems.length;
+              cfg.rssIdx = ni; cfg.headline = rssItems[ni].title; cfg.body = rssItems[ni].desc || cfg.body; cfg.link = rssItems[ni].link || '';
+              saveState(); renderBoard(false); renderArtView(); playSfx('tap');
+            };
+            viewerContent.querySelector('#vRssPrev')?.addEventListener('click', () => step(-1));
+            viewerContent.querySelector('#vRssNext')?.addEventListener('click', () => step(1));
+          }
+        };
+        renderArtView();
+      }
+      viewer.classList.add('is-open');
+      viewer.classList.remove('is-clean');
+    });
+  }
+
+  viewerContent.addEventListener('click', () => { if (viewer.classList.contains('is-photo-mode')) viewer.classList.toggle('is-clean'); });
+  function closeViewer() {
+    if (!viewer.classList.contains('is-open') || viewer.classList.contains('is-closing')) return;
+    if (state.mech === 'instant') {
+      playSfx('tap');
+      viewer.classList.remove('is-open', 'is-clean', 'is-closing');
+      const flt = document.getElementById('photoFltBar');
+      if (flt) flt.remove();
+      return;
+    }
+    playSfx('q-crack');
+    viewer.classList.add('is-closing');
+    setTimeout(() => {
+      viewer.classList.remove('is-open', 'is-clean', 'is-closing');
+      const flt = document.getElementById('photoFltBar');
+      if (flt) flt.remove();
+    }, 175);
+  }
+
+  // =========================================================
+  // LIVE BLOCK INSPECTOR
+  // =========================================================
+  let editingNode = null;
+  const MOD_NAMES = { shelf: '罫線シェルフ', article: '一面記事', clock: '天文時計', weather: '気象・気圧', photo: '写真版', portal: '階層入口（子面）', memo: '三行電報', almanac: '暦・予定', phonograph: '蓄音機' };
+  const RULE_NAMES = { none: 'なし', horiz: '横罫線', vert: '縦罫線', grid: '方眼罫' };
+
+  function openModInspector(leafId) {
+    const hit = findLeafGlobally(leafId);
+    if (!hit) return;
+    editingNode = hit.node;
+    syncModInspector();
+    openSheet('modSheet');
+  }
+  let _refreshTimer = null;
+  function applyAndRefresh(debounced = false) {
+    saveState();
+    if (!debounced) { renderBoard(false); return; }
+    if (_refreshTimer) clearTimeout(_refreshTimer);
+    _refreshTimer = setTimeout(() => { _refreshTimer = null; renderBoard(false); }, 90);
+  }
+
+  // =========================================================
+  // v29: INTERACTIVE PHOTO CROPPER MODAL (ORIGINAL-RES PRESERVING)
+  // =========================================================
+  let _cropResolve = null;
+  let _cropState = { x: 50, y: 50, zoom: 1, aspect: 1 };
+
+  function syncCropPreviewUi() {
+    const img = document.getElementById('cropPreviewImg');
+    const zVal = document.getElementById('cropZoomVal');
+    const zRng = document.getElementById('cropZoomRange');
+    applyPhotoCropStyle(img, _cropState);
+    if (zVal) zVal.textContent = `${_cropState.zoom.toFixed(2)}x`;
+    if (zRng) zRng.value = String(Math.round(_cropState.zoom * 100));
+  }
+
+  function closeCropModal(result) {
+    const sheet = document.getElementById('cropSheet');
+    if (sheet) { sheet.classList.remove('is-open'); sheet.setAttribute('aria-hidden', 'true'); }
+    const res = _cropResolve;
+    _cropResolve = null;
+    if (res) res(result);
+  }
+
+  function openPhotoCropper(imgRef, aspectRatio = 1, initialCrop = null, titleText = 'PLATE CROP · 写真の切り抜き') {
+    return new Promise((resolve) => {
+      const sheet = document.getElementById('cropSheet');
+      const stage = document.getElementById('cropStage');
+      const img = document.getElementById('cropPreviewImg');
+      const titleEl = document.getElementById('cropTitle');
+      if (!sheet || !stage || !img) { resolve(initialCrop || { x: 50, y: 50, zoom: 1 }); return; }
+      _cropResolve = resolve;
+      const ar = Math.max(0.42, Math.min(2.4, Number(aspectRatio) || 1));
+      const maxW = Math.min(300, Math.floor(window.innerWidth - 76));
+      const maxH = 260;
+      let sw = maxW, sh = Math.round(maxW / ar);
+      if (sh > maxH) { sh = maxH; sw = Math.round(maxH * ar); }
+      stage.style.width = `${Math.max(120, sw)}px`;
+      stage.style.height = `${Math.max(120, sh)}px`;
+      _cropState = {
+        x: initialCrop && typeof initialCrop.x === 'number' ? initialCrop.x : 50,
+        y: initialCrop && typeof initialCrop.y === 'number' ? initialCrop.y : 50,
+        zoom: initialCrop && typeof initialCrop.zoom === 'number' ? initialCrop.zoom : 1,
+        aspect: ar
+      };
+      if (titleEl) titleEl.textContent = titleText;
+      PhotoVault.resolve(imgRef, img, '');
+      syncCropPreviewUi();
+      sheet.classList.add('is-open');
+      sheet.setAttribute('aria-hidden', 'false');
+    });
+  }
+
+  (() => {
+    const stage = document.getElementById('cropStage');
+    const zRng = document.getElementById('cropZoomRange');
+    const btnCancel = document.getElementById('closeCrop');
+    const btnReset = document.getElementById('btnCropReset');
+    const btnApply = document.getElementById('btnCropApply');
+    const sheet = document.getElementById('cropSheet');
+    if (btnCancel) btnCancel.addEventListener('click', () => closeCropModal(null));
+    if (sheet) sheet.addEventListener('click', (e) => { if (e.target === sheet) closeCropModal(null); });
+    if (btnReset) btnReset.addEventListener('click', () => { _cropState.x = 50; _cropState.y = 50; _cropState.zoom = 1; syncCropPreviewUi(); playSfx('tap'); });
+    if (btnApply) btnApply.addEventListener('click', () => { playSfx('snap'); closeCropModal({ x: Number(_cropState.x.toFixed(1)), y: Number(_cropState.y.toFixed(1)), zoom: Number(_cropState.zoom.toFixed(2)) }); });
+    if (zRng) zRng.addEventListener('input', (e) => { _cropState.zoom = Math.max(1, Math.min(4, Number(e.target.value) / 100)); syncCropPreviewUi(); });
+    if (stage) {
+      let drag = null;
+      let pinch = null;
+      stage.addEventListener('pointerdown', (e) => {
+        if (pinch) return;
+        stage.setPointerCapture(e.pointerId);
+        drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, cx0: _cropState.x, cy0: _cropState.y };
+      });
+      stage.addEventListener('pointermove', (e) => {
+        if (!drag || drag.id !== e.pointerId || pinch) return;
+        const rect = stage.getBoundingClientRect();
+        const sens = 115 / Math.max(1, _cropState.zoom * 0.72);
+        const dxPct = ((e.clientX - drag.x0) / Math.max(80, rect.width)) * sens;
+        const dyPct = ((e.clientY - drag.y0) / Math.max(80, rect.height)) * sens;
+        _cropState.x = Math.max(0, Math.min(100, drag.cx0 - dxPct));
+        _cropState.y = Math.max(0, Math.min(100, drag.cy0 - dyPct));
+        syncCropPreviewUi();
+      });
+      const endDrag = (e) => { if (drag && drag.id === e.pointerId) drag = null; };
+      stage.addEventListener('pointerup', endDrag);
+      stage.addEventListener('pointercancel', endDrag);
+      stage.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 2) {
+          drag = null;
+          const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+          pinch = { d0: Math.max(10, d), z0: _cropState.zoom };
+        }
+      }, { passive: true });
+      stage.addEventListener('touchmove', (e) => {
+        if (pinch && e.touches.length === 2) {
+          e.preventDefault();
+          const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+          _cropState.zoom = Math.max(1, Math.min(4, pinch.z0 * (d / pinch.d0)));
+          syncCropPreviewUi();
+        }
+      }, { passive: false });
+      stage.addEventListener('touchend', (e) => { if (e.touches.length < 2) pinch = null; }, { passive: true });
+    }
+  })();
+
+  function syncModInspector() {
+    if (!editingNode) return;
+    const type = editingNode.type;
+    document.getElementById('modTypeLabel').textContent = MOD_NAMES[type] || type;
+    document.querySelectorAll('#segModType1 .seg-btn, #segModType2 .seg-btn, #segModType3 .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.type === type));
+    const r = editingNode.rules || 'none';
+    document.getElementById('modRuleVal').textContent = RULE_NAMES[r] || r;
+    document.querySelectorAll('#segLeafRules .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.rule === r));
+    const aPct = Math.round((editingNode.alpha ?? 1) * 100);
+    document.getElementById('modAlphaVal').textContent = `${aPct}%`;
+    document.getElementById('rngLeafAlpha').value = aPct;
+
+    const box = document.getElementById('modDynamicFields'); box.innerHTML = '';
+    const cfg = editingNode.config || (editingNode.config = {});
+
+    if (type === 'shelf') {
+      if (!Array.isArray(cfg.items)) cfg.items = APP_CATALOG.slice(0, 6).map(a => ({ ...a, imgSrc: '' }));
+      box.innerHTML = `
+        <div class="ctrl-label-row"><span class="ctrl-label">横揃え</span><span class="ctrl-val">${(cfg.hAlign || 'right').toUpperCase()}</span></div>
+        <div class="seg-row" id="mfHAlign">
+          <button class="seg-btn ${(cfg.hAlign || 'right') === 'left' ? 'is-active' : ''}" data-v="left" type="button">左揃え</button>
+          <button class="seg-btn ${cfg.hAlign === 'center' ? 'is-active' : ''}" data-v="center" type="button">中央</button>
+          <button class="seg-btn ${(cfg.hAlign || 'right') === 'right' ? 'is-active' : ''}" data-v="right" type="button">右揃え</button>
+        </div>
+        <div class="ctrl-label-row"><span class="ctrl-label">縦揃え</span><span class="ctrl-val">${(cfg.vAlign || 'bottom').toUpperCase()}</span></div>
+        <div class="seg-row" id="mfVAlign">
+          <button class="seg-btn ${cfg.vAlign === 'top' ? 'is-active' : ''}" data-v="top" type="button">上揃え</button>
+          <button class="seg-btn ${cfg.vAlign === 'center' ? 'is-active' : ''}" data-v="center" type="button">中央</button>
+          <button class="seg-btn ${(cfg.vAlign || 'bottom') === 'bottom' ? 'is-active' : ''}" data-v="bottom" type="button">下揃え</button>
+        </div>
+        <div class="ctrl-label-row"><span class="ctrl-label">列密度（誤タップ防止）</span><span class="ctrl-val">${cfg.colDensity === '4' ? '4列' : (cfg.colDensity === '5' ? '5列' : '自動')}</span></div>
+        <div class="seg-row" id="mfColDensity">
+          <button class="seg-btn ${(!cfg.colDensity || cfg.colDensity === 'auto') ? 'is-active' : ''}" data-v="auto" type="button">自動(現行)</button>
+          <button class="seg-btn ${cfg.colDensity === '4' ? 'is-active' : ''}" data-v="4" type="button">4列(ゆとり)</button>
+          <button class="seg-btn ${cfg.colDensity === '5' ? 'is-active' : ''}" data-v="5" type="button">5列(高密度)</button>
+        </div>
+        <div class="ctrl-label-row"><span class="ctrl-label">四角サイズ</span><span class="ctrl-val" id="mfSqVal">${cfg.sqSize || 44}px</span></div>
+        <input class="custom-range" id="mfSqSize" type="range" min="40" max="62" step="2" value="${Math.max(40, Number(cfg.sqSize) || 44)}">
+        <div class="ctrl-label-row"><span class="ctrl-label">配置済み（×で削除・✂で切抜）</span><button class="ctrl-clear-btn" id="mfClearAll" type="button">すべてクリア</button></div>
+        <div class="placed-chip-list" id="mfPlacedList"></div>
+        <div class="ctrl-label-row"><span class="ctrl-label">サイト・URLをこの棚に直接配置</span><span class="ctrl-val">WEB LINK</span></div>
+        <div class="site-quick-box">
+          <div class="site-quick-row">
+            <input class="field-input" id="mfSiteName" type="text" autocomplete="off" placeholder="サイト名（省略可）">
+            <input class="field-input" id="mfSiteUrl" type="url" autocomplete="off" autocapitalize="off" placeholder="https://example.com">
+          </div>
+          <button class="batch-btn primary" id="mfAddSiteBtn" type="button">＋ このサイトを棚に配置</button>
+        </div>
+        <div class="ctrl-label-row"><span class="ctrl-label">アプリ選択・一括配置</span><span class="ctrl-val" id="mfItemCount">${cfg.items.length}個</span></div>
+        <input class="field-input" id="mfAppFilter" type="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="アプリ名・パッケージで絞り込み...">
+        <div class="batch-bar" id="mfBatchBar">
+          <button class="batch-btn" id="mfBatchModeBtn" type="button">☑ 一括選択モード</button>
+          <button class="batch-btn" id="mfAddVisibleBtn" type="button">＋ 表示中を全追加</button>
+          <button class="batch-btn" id="mfRemVisibleBtn" type="button">− 表示中を全解除</button>
+        </div>
+        <div class="batch-bar" id="mfBatchCommitBar" style="display:none">
+          <button class="batch-btn primary" id="mfBatchApplyBtn" type="button">選択した 0 件を一括配置</button>
+          <button class="batch-btn" id="mfBatchCancelBtn" type="button">選択解除</button>
+        </div>
+        <div class="quick-app-grid" id="mfAppGrid"></div>
+        <label class="ctrl-label">画像を四角タイルとして追加（切り抜き調整可）</label>
+        <input class="field-input" id="mfShelfImg" type="file" accept="image/*" multiple>
+      `;
+      box.querySelectorAll('#mfHAlign .seg-btn').forEach(b => b.addEventListener('click', () => { cfg.hAlign = b.dataset.v; applyAndRefresh(); syncModInspector(); playSfx('snap'); }));
+      box.querySelectorAll('#mfVAlign .seg-btn').forEach(b => b.addEventListener('click', () => { cfg.vAlign = b.dataset.v; applyAndRefresh(); syncModInspector(); playSfx('snap'); }));
+      box.querySelectorAll('#mfColDensity .seg-btn').forEach(b => b.addEventListener('click', () => { cfg.colDensity = b.dataset.v; applyAndRefresh(); syncModInspector(); playSfx('snap'); }));
+      box.querySelector('#mfSqSize').addEventListener('input', (e) => { cfg.sqSize = Number(e.target.value); box.querySelector('#mfSqVal').textContent = `${cfg.sqSize}px`; applyAndRefresh(true); });
+      const placedList = box.querySelector('#mfPlacedList');
+      const clearAllBtn = box.querySelector('#mfClearAll');
+      const grid = box.querySelector('#mfAppGrid');
+      const cntEl = box.querySelector('#mfItemCount');
+      const filterEl = box.querySelector('#mfAppFilter');
+      const batchModeBtn = box.querySelector('#mfBatchModeBtn');
+      const addVisibleBtn = box.querySelector('#mfAddVisibleBtn');
+      const remVisibleBtn = box.querySelector('#mfRemVisibleBtn');
+      const batchCommitBar = box.querySelector('#mfBatchCommitBar');
+      const batchApplyBtn = box.querySelector('#mfBatchApplyBtn');
+      const batchCancelBtn = box.querySelector('#mfBatchCancelBtn');
+      let batchMode = false;
+      const batchPickedIds = new Set();
+      let lastFilteredApps = [];
+
+      const syncBatchCommitUi = () => {
+        if (batchModeBtn) batchModeBtn.classList.toggle('is-active', batchMode);
+        if (batchCommitBar) batchCommitBar.style.display = batchMode ? 'flex' : 'none';
+        if (batchApplyBtn) {
+          batchApplyBtn.textContent = `選択した ${batchPickedIds.size} 件を一括配置`;
+          batchApplyBtn.disabled = batchPickedIds.size === 0;
+        }
+      };
+      const syncPickerActiveStates = () => {
+        const activeIds = new Set(cfg.items.map(it => it.id));
+        grid.querySelectorAll('.quick-app-chip').forEach(ch => {
+          const aid = ch.dataset.appId;
+          ch.classList.toggle('is-added', activeIds.has(aid));
+          ch.classList.toggle('is-batch-picked', batchMode && batchPickedIds.has(aid));
+        });
+      };
+      const renderPlacedChips = () => {
+        placedList.innerHTML = '';
+        if (cntEl) cntEl.textContent = `${cfg.items.length}個`;
+        if (clearAllBtn) clearAllBtn.disabled = cfg.items.length === 0;
+        if (!cfg.items.length) {
+          const emp = document.createElement('div');
+          emp.className = 'placed-empty';
+          emp.textContent = '配置済みアイテムはありません';
+          placedList.appendChild(emp);
+          return;
+        }
+        cfg.items.forEach((it, idx) => {
+          const chip = document.createElement('span');
+          chip.className = 'placed-chip';
+          const lbl = it.imgSrc ? `[画像] ${it.name || 'PHOTO'}` : (it.name || it.glyph || 'ITEM');
+          const txtSpan = document.createElement('span');
+          txtSpan.textContent = lbl;
+          chip.appendChild(txtSpan);
+          if (it.imgSrc) {
+            const cropBtn = document.createElement('button');
+            cropBtn.type = 'button';
+            cropBtn.className = 'placed-chip-crop';
+            cropBtn.textContent = '✂';
+            cropBtn.title = '切り抜き位置を調整';
+            cropBtn.addEventListener('click', async (ev) => {
+              ev.stopPropagation();
+              const res = await openPhotoCropper(it.imgSrc, 1, it.crop || null, `四角タイル切抜 · ${it.name || 'PHOTO'}`);
+              if (res) {
+                it.crop = res;
+                applyAndRefresh();
+                showToast('タイルの切り抜きを更新しました');
+              }
+            });
+            chip.appendChild(cropBtn);
+          }
+          const xSpan = document.createElement('span');
+          xSpan.className = 'placed-chip-x';
+          xSpan.textContent = '×';
+          chip.appendChild(xSpan);
+          chip.addEventListener('click', () => {
+            cfg.items.splice(idx, 1);
+            renderPlacedChips();
+            syncPickerActiveStates();
+            applyAndRefresh();
+            playSfx('tap');
+          });
+          placedList.appendChild(chip);
+        });
+      };
+      if (clearAllBtn) {
+        clearAllBtn.addEventListener('click', () => {
+          if (!cfg.items.length) return;
+          cfg.items = [];
+          renderPlacedChips();
+          syncPickerActiveStates();
+          applyAndRefresh();
+          playSfx('snap');
+          showToast('シェルフのアイテムをすべてクリアしました');
+        });
+      }
+      const addSiteBtn = box.querySelector('#mfAddSiteBtn');
+      if (addSiteBtn) {
+        addSiteBtn.addEventListener('click', () => {
+          const nameIn = box.querySelector('#mfSiteName');
+          const urlIn = box.querySelector('#mfSiteUrl');
+          const rawUrl = (urlIn?.value || '').trim();
+          const normUrl = normalizeWebUrl(rawUrl);
+          if (!normUrl || !/^https?:|^mailto:|^tel:/i.test(normUrl)) {
+            showToast('有効なURL（例: youtube.com や https://...）を入力してください');
+            return;
+          }
+          let siteName = (nameIn?.value || '').trim();
+          if (!siteName) {
+            try { siteName = new URL(normUrl).hostname.replace(/^www\./i, ''); } catch (_) { siteName = normUrl.slice(0, 14); }
+          }
+          const glyph = siteName.slice(0, 2).toUpperCase();
+          const newSite = { id: 'site_' + Date.now().toString(36), glyph, name: siteName, cat: 'Web', url: normUrl, imgSrc: '' };
+          cfg.items.push({ ...newSite });
+          APP_CATALOG.unshift({ id: newSite.id, glyph: newSite.glyph, name: newSite.name, cat: 'Web', url: newSite.url });
+          if (nameIn) nameIn.value = '';
+          if (urlIn) urlIn.value = '';
+          renderPlacedChips();
+          renderPickerChips(filterEl?.value || '');
+          applyAndRefresh();
+          playSfx('snap');
+          showToast(`サイト「${siteName}」を棚に配置しました`);
+        });
+      }
+      const renderPickerChips = (qStr = '') => {
+        const ql = qStr.trim().toLowerCase();
+        grid.innerHTML = '';
+        lastFilteredApps = [];
+        APP_CATALOG.forEach(app => {
+          if (ql && !(app.name || '').toLowerCase().includes(ql) && !(app.cat || '').toLowerCase().includes(ql)) return;
+          lastFilteredApps.push(app);
+          const isAdded = cfg.items.some(it => it.id === app.id);
+          const btn = document.createElement('button'); btn.type = 'button';
+          btn.dataset.appId = app.id;
+          btn.className = 'quick-app-chip' + (isAdded ? ' is-added' : '') + (batchMode && batchPickedIds.has(app.id) ? ' is-batch-picked' : '');
+          btn.textContent = formatAppChipLabel(app);
+          btn.addEventListener('click', () => {
+            if (batchMode) {
+              if (batchPickedIds.has(app.id)) batchPickedIds.delete(app.id);
+              else batchPickedIds.add(app.id);
+              btn.classList.toggle('is-batch-picked', batchPickedIds.has(app.id));
+              syncBatchCommitUi();
+              playSfx('tap');
+              return;
+            }
+            const cur = cfg.items.some(it => it.id === app.id);
+            if (cur) cfg.items = cfg.items.filter(it => it.id !== app.id);
+            else cfg.items.push({ ...app, imgSrc: '' });
+            btn.classList.toggle('is-added', !cur);
+            renderPlacedChips();
+            applyAndRefresh(true);
+            playSfx('tap');
+          });
+          grid.appendChild(btn);
+        });
+      };
+      if (batchModeBtn) {
+        batchModeBtn.addEventListener('click', () => {
+          batchMode = !batchMode;
+          if (!batchMode) batchPickedIds.clear();
+          syncBatchCommitUi();
+          syncPickerActiveStates();
+          playSfx('snap');
+        });
+      }
+      if (batchCancelBtn) {
+        batchCancelBtn.addEventListener('click', () => {
+          batchPickedIds.clear();
+          syncBatchCommitUi();
+          syncPickerActiveStates();
+          playSfx('tap');
+        });
+      }
+      if (batchApplyBtn) {
+        batchApplyBtn.addEventListener('click', () => {
+          let added = 0;
+          const existingIds = new Set(cfg.items.map(it => it.id));
+          APP_CATALOG.forEach(app => {
+            if (batchPickedIds.has(app.id) && !existingIds.has(app.id)) {
+              cfg.items.push({ ...app, imgSrc: '' });
+              existingIds.add(app.id);
+              added++;
+            }
+          });
+          batchPickedIds.clear();
+          batchMode = false;
+          syncBatchCommitUi();
+          renderPlacedChips();
+          syncPickerActiveStates();
+          applyAndRefresh();
+          playSfx('snap');
+          showToast(added ? `${added} 件のアプリを一括配置しました` : '選択したアプリはすべて配置済みです');
+        });
+      }
+      if (addVisibleBtn) {
+        addVisibleBtn.addEventListener('click', () => {
+          const existingIds = new Set(cfg.items.map(it => it.id));
+          const candidates = lastFilteredApps.filter(a => !existingIds.has(a.id));
+          const toAdd = (filterEl && filterEl.value.trim()) ? candidates : candidates.slice(0, 24);
+          if (!toAdd.length) { showToast('追加できる未配置アプリはありません'); return; }
+          toAdd.forEach(app => cfg.items.push({ ...app, imgSrc: '' }));
+          renderPlacedChips();
+          syncPickerActiveStates();
+          applyAndRefresh();
+          playSfx('snap');
+          showToast(`${toAdd.length} 件を一括追加しました`);
+        });
+      }
+      if (remVisibleBtn) {
+        remVisibleBtn.addEventListener('click', () => {
+          const visibleIds = new Set(lastFilteredApps.map(a => a.id));
+          const before = cfg.items.length;
+          cfg.items = cfg.items.filter(it => !visibleIds.has(it.id));
+          const removed = before - cfg.items.length;
+          if (!removed) { showToast('表示中の配置済みアプリはありません'); return; }
+          renderPlacedChips();
+          syncPickerActiveStates();
+          applyAndRefresh();
+          playSfx('snap');
+          showToast(`${removed} 件を一括解除しました`);
+        });
+      }
+      renderPlacedChips();
+      renderPickerChips('');
+      if (filterEl) filterEl.addEventListener('input', (e) => renderPickerChips(e.target.value));
+      box.querySelector('#mfShelfImg').addEventListener('change', async (e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        let added = 0;
+        for (let fi = 0; fi < files.length; fi++) {
+          const f = files[fi];
+          const ref = await PhotoVault.saveFile(f);
+          if (!ref) continue;
+          const cropRes = await openPhotoCropper(ref, 1, { x: 50, y: 50, zoom: 1 }, `四角タイル切抜 (${fi + 1}/${files.length})`);
+          if (cropRes === null) continue;
+          cfg.items.push({ id: nextId(), glyph: 'P', name: f.name.slice(0, 8), imgSrc: ref, crop: cropRes, url: '' });
+          added++;
+        }
+        if (added) {
+          renderPlacedChips();
+          applyAndRefresh();
+          showToast(`画像を切り抜いて ${added} 件追加しました`);
+        }
+      });
+      return;
+    }
+    if (type === 'article') {
+      box.innerHTML = `
+        <label class="ctrl-label">この枠専用のサイト / RSS URL（他の枠には影響しません）</label>
+        <div style="display:flex;gap:5px">
+          <input class="field-input" id="mfArtUrl" type="url" autocomplete="off" autocapitalize="off" placeholder="https://gigazine.net/news/rss_2.0/" value="${escapeAttr(cfg.rssUrl || cfg.link || '')}" style="flex:1">
+          <button class="batch-btn primary" id="mfArtFetchRss" type="button" style="white-space:nowrap">取込</button>
+        </div>
+        <label class="ctrl-label">大見出し</label>
+        <input class="field-input" id="mfEnHead" autocomplete="off" value="${escapeAttr(cfg.headline || '')}">
+        <label class="ctrl-label">本文</label>
+        <textarea class="field-textarea" id="mfArtBody">${escapeHtml(cfg.body || '')}</textarea>
+      `;
+      box.querySelector('#mfEnHead').addEventListener('input', (e) => { cfg.headline = e.target.value; applyAndRefresh(true); });
+      box.querySelector('#mfArtBody').addEventListener('input', (e) => { cfg.body = e.target.value; applyAndRefresh(true); });
+      const urlIn = box.querySelector('#mfArtUrl');
+      urlIn.addEventListener('input', (e) => {
+        const raw = (e.target.value || '').trim();
+        const norm = raw ? normalizeWebUrl(raw) : '';
+        cfg.link = norm;
+        cfg.rssUrl = norm;
+        if (!norm) { delete cfg.rssItems; cfg.rssIdx = 0; }
+        applyAndRefresh(true);
+      });
+      box.querySelector('#mfArtFetchRss').addEventListener('click', async () => {
+        const u = normalizeWebUrl(urlIn.value);
+        if (!u) { showToast('サイトまたはRSSのURLを入力してください'); return; }
+        cfg.rssUrl = u;
+        cfg.link = u;
+        const ok = await syncRssFeed(false, editingNode);
+        if (ok) syncModInspector();
+      });
+      return;
+    }
+    if (type === 'photo') {
+      const getPlateAspect = () => {
+        const leafDom = document.querySelector(`.mod-leaf[data-leaf-id="${editingNode.id}"] .photo-wrap`) || document.querySelector(`.mod-leaf[data-leaf-id="${editingNode.id}"]`);
+        if (leafDom) {
+          const r = leafDom.getBoundingClientRect();
+          if (r.width > 30 && r.height > 30) return r.width / r.height;
+        }
+        return 1.33;
+      };
+      box.innerHTML = `<label class="ctrl-label">写真を選択（原寸保存＋切り抜き指定）</label><input class="field-input" id="mfPhotoIn" type="file" accept="image/*">${cfg.src ? `<button class="action-btn" id="mfPhotoRecrop" type="button" style="width:100%;margin-top:2px">✂ 切り抜き範囲・位置を調整</button>` : ''}<label class="ctrl-label">フィルター</label><div class="seg-row" id="mfPFlt"><button class="seg-btn ${cfg.filter === 'original' ? 'is-active' : ''}" data-v="original" type="button">原色</button><button class="seg-btn ${(cfg.filter || 'halftone') === 'halftone' ? 'is-active' : ''}" data-v="halftone" type="button">網点</button><button class="seg-btn ${cfg.filter === 'etching' ? 'is-active' : ''}" data-v="etching" type="button">銅版</button></div>`;
+      box.querySelector('#mfPhotoIn').addEventListener('change', async (e) => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        if (!f) return;
+        const ref = await PhotoVault.saveFile(f);
+        if (!ref) { showToast('写真の読み込みに失敗しました'); return; }
+        const cropRes = await openPhotoCropper(ref, getPlateAspect(), { x: 50, y: 50, zoom: 1 }, '写真版の切り抜き・位置調整');
+        if (cropRes === null) return;
+        cfg.src = ref;
+        cfg.crop = cropRes;
+        applyAndRefresh();
+        syncModInspector();
+        const mb = (f.size / (1024 * 1024)).toFixed(1);
+        showToast(`写真を原寸で保存・切り抜きしました (${mb}MB)`);
+      });
+      const recropBtn = box.querySelector('#mfPhotoRecrop');
+      if (recropBtn) {
+        recropBtn.addEventListener('click', async () => {
+          const cropRes = await openPhotoCropper(cfg.src, getPlateAspect(), cfg.crop || { x: 50, y: 50, zoom: 1 }, '写真版の切り抜き・位置調整');
+          if (cropRes) {
+            cfg.crop = cropRes;
+            applyAndRefresh();
+            showToast('写真の切り抜き範囲を更新しました');
+          }
+        });
+      }
+      box.querySelectorAll('#mfPFlt .seg-btn').forEach(b => b.addEventListener('click', () => { cfg.filter = b.dataset.v; applyAndRefresh(); syncModInspector(); }));
+      return;
+    }
+    if (type === 'weather') {
+      box.innerHTML = `<div class="action-grid"><div><label class="ctrl-label">観測地</label><input class="field-input" id="mfWCity" value="${escapeAttr(cfg.city || 'TOYAMA')}"></div><div><label class="ctrl-label">気温</label><input class="field-input" id="mfWTemp" value="${escapeAttr(String(cfg.temp ?? 9))}"></div></div>`;
+      box.querySelector('#mfWCity').addEventListener('input', (e) => { cfg.city = e.target.value; applyAndRefresh(); });
+      box.querySelector('#mfWTemp').addEventListener('input', (e) => { cfg.temp = e.target.value; applyAndRefresh(); });
+      return;
+    }
+    if (type === 'clock') {
+      box.innerHTML = `<label class="ctrl-label">地域表記</label><input class="field-input" id="mfClkLbl" value="${escapeAttr(cfg.label || 'TOYAMA · JST')}">`;
+      box.querySelector('#mfClkLbl').addEventListener('input', (e) => { cfg.label = e.target.value; applyAndRefresh(); });
+      return;
+    }
+    if (type === 'memo') {
+      if (!Array.isArray(cfg.items)) cfg.items = [{ id: nextId(), text: '牛乳を買う', done: false }];
+      box.innerHTML = `<label class="ctrl-label">電報メモの見出し</label><input class="field-input" id="mfMemoTitle" autocomplete="off" value="${escapeAttr(cfg.title || 'TELEGRAM · 三行電報')}"><button class="action-btn" id="mfMemoClear" type="button" style="margin-top:6px">完了済みを一括整理</button>`;
+      box.querySelector('#mfMemoTitle').addEventListener('input', (e) => { cfg.title = e.target.value; applyAndRefresh(); });
+      box.querySelector('#mfMemoClear').addEventListener('click', () => { cfg.items = cfg.items.filter(x => !x.done); applyAndRefresh(); showToast('完了済みを整理しました'); });
+      return;
+    }
+    if (type === 'phonograph') {
+      const demoOn = Boolean(cfg.demoTrack && cfg.demoTrack.active);
+      box.innerHTML = `
+        <div class="ctrl-label" style="margin-bottom:4px">Androidの音楽アプリ（Spotify等）と自動連携します（通知権限ON時）</div>
+        <div class="action-grid">
+          ${HAS_ANDROID_BRIDGE ? `<button class="action-btn primary" id="mfPhonoPerm" type="button">通知・音楽連携を許可</button>` : `<button class="action-btn primary" id="mfPhonoDemo" type="button">${demoOn ? 'デモ再生を停止（待機表示）' : 'デモ再生をプレビュー'}</button>`}
+          ${HAS_ANDROID_BRIDGE ? `<button class="action-btn" id="mfPhonoOpen" type="button">再生アプリを開く</button>` : ''}
+        </div>
+      `;
+      box.querySelector('#mfPhonoPerm')?.addEventListener('click', () => { window.AndroidBridge?.openNotificationSettings?.(); });
+      box.querySelector('#mfPhonoOpen')?.addEventListener('click', () => { window.AndroidBridge?.openMediaApp?.(); });
+      box.querySelector('#mfPhonoDemo')?.addEventListener('click', () => {
+        cfg.demoTrack = demoOn ? { active: false } : { active: true, isPlaying: true, title: 'Nocturne in E-flat Major', artist: 'Meridian Chamber Ensemble', positionMs: 84000, durationMs: 245000, artDataUrl: '' };
+        applyAndRefresh(); syncModInspector();
+      });
+      return;
+    }
+    if (type === 'almanac') {
+      box.innerHTML = `
+        ${HAS_ANDROID_BRIDGE ? `<button class="action-btn primary" id="mfAlmPerm" type="button" style="width:100%;margin-bottom:6px">Googleカレンダー連携を許可（直近1件）</button>` : ''}
+        <label class="ctrl-label">手動メモ予定（未連携・Web表示時）</label>
+        <input class="field-input" id="mfAlmTime" autocomplete="off" placeholder="例：15:00" value="${escapeAttr(cfg.manualTime || '')}" style="margin-bottom:4px">
+        <input class="field-input" id="mfAlmEv" autocomplete="off" placeholder="例：歯医者 / 打ち合わせ" value="${escapeAttr(cfg.manualEvent || '')}">
+      `;
+      box.querySelector('#mfAlmPerm')?.addEventListener('click', () => { window.AndroidBridge?.requestCalendarPermission?.(); });
+      box.querySelector('#mfAlmTime').addEventListener('input', (e) => { cfg.manualTime = e.target.value; applyAndRefresh(true); });
+      box.querySelector('#mfAlmEv').addEventListener('input', (e) => { cfg.manualEvent = e.target.value; applyAndRefresh(true); });
+      return;
+    }
+    if (type === 'portal') {
+      if (!cfg.targetId) cfg.targetId = 'sub_' + nextId();
+      box.innerHTML = `<label class="ctrl-label">子階層の名称</label><input class="field-input" id="mfPortTitle" value="${escapeAttr(cfg.title || '書庫面')}"><label class="ctrl-label">副題（英語等）</label><input class="field-input" id="mfPortSub" value="${escapeAttr(cfg.subtitle || 'NESTED FOLIO ↗')}">`;
+      box.querySelector('#mfPortTitle').addEventListener('input', (e) => { cfg.title = e.target.value; applyAndRefresh(); });
+      box.querySelector('#mfPortSub').addEventListener('input', (e) => { cfg.subtitle = e.target.value; applyAndRefresh(); });
+    }
+  }
+
+  document.querySelectorAll('#segModType1 .seg-btn, #segModType2 .seg-btn, #segModType3 .seg-btn').forEach(b => b.addEventListener('click', () => {
+    if (!editingNode) return;
+    editingNode.type = b.dataset.type;
+    if (editingNode.type === 'shelf' && !Array.isArray(editingNode.config?.items)) {
+      editingNode.rules = 'horiz';
+      editingNode.config = { kicker: 'RULED SHELF', hAlign: 'right', vAlign: 'bottom', sqSize: 44, items: APP_CATALOG.slice(0, 6).map(a => ({ ...a, imgSrc: '' })) };
+    }
+    applyAndRefresh(); syncModInspector(); playSfx('snap');
+  }));
+  document.querySelectorAll('#segLeafRules .seg-btn').forEach(b => b.addEventListener('click', () => { if (!editingNode) return; editingNode.rules = b.dataset.rule; applyAndRefresh(); syncModInspector(); playSfx('tap'); }));
+  document.getElementById('rngLeafAlpha').addEventListener('input', (e) => { if (!editingNode) return; const p = Number(e.target.value); editingNode.alpha = p / 100; document.getElementById('modAlphaVal').textContent = `${p}%`; applyAndRefresh(); });
+
+  // =========================================================
+  // 4-DIRECTION FLICKS + DISMISSIBLE TOAST + TUNER WIRING
+  // =========================================================
+  // v31: Anywhere 1:1 Finger-Tracked Tactile Page Flick Engine
+  let suppressBoardClickUntil = 0;
+  let bGesture = null;
+
+  const canSwipeTarget = (target) => {
+    if (state.isEditMode || state.isAnimating) return false;
+    if (viewer && viewer.classList.contains('is-open')) return false;
+    if (document.querySelector('.sheet-backdrop.is-open')) return false;
+    if (target && target.closest && target.closest('.bsp-rule, input, textarea, select')) return false;
+    return true;
+  };
+
+  const applyBoardDragVisual = (dx) => {
+    const bw = Math.max(240, boardWrap.clientWidth || window.innerWidth);
+    const atLeftWall = (dx > 0 && state.depth === 0 && state.boardStack.length === 0);
+    const moveX = atLeftWall ? (dx * 0.24) : (dx * 0.88);
+    const prog = Math.min(1, Math.abs(moveX) / bw);
+    const tilt = Math.max(-7, Math.min(7, (moveX / bw) * -9));
+    boardEl.classList.add('is-scrubbing');
+    boardEl.style.transform = `perspective(1100px) translate3d(${moveX.toFixed(1)}px, 0, 0) scale(${(1 - prog * 0.028).toFixed(4)}) rotateY(${tilt.toFixed(2)}deg)`;
+    boardEl.style.opacity = String(Math.max(0.82, 1 - prog * 0.16).toFixed(3));
+  };
+
+  const resetBoardDragVisual = (animated = true) => {
+    boardEl.classList.remove('is-scrubbing');
+    if (animated) {
+      boardEl.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease';
+      boardEl.style.transform = 'none';
+      boardEl.style.opacity = '';
+      setTimeout(() => { if (!bGesture) boardEl.style.transition = ''; }, 230);
+    } else {
+      boardEl.style.transition = 'none';
+      boardEl.style.transform = 'none';
+      boardEl.style.opacity = '';
+      requestAnimationFrame(() => { boardEl.style.transition = ''; });
+    }
+  };
+
+  const finishBoardGesture = (dx, dy, dt, vx, startTarget) => {
+    const bw = Math.max(240, boardWrap.clientWidth || window.innerWidth);
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+    if (ax > 12 || ay > 12) suppressBoardClickUntil = Date.now() + 280;
+
+    if (ax >= ay * 1.05 && (ax > Math.min(68, bw * 0.18) || (ax > 22 && Math.abs(vx) > 0.30 && dt < 460))) {
+      const goingNext = dx < 0;
+      const canGoPrev = (state.boardStack.length > 0 || state.depth > 0);
+      if (goingNext || canGoPrev) {
+        boardEl.classList.remove('is-scrubbing');
+        boardEl.style.transition = 'transform 115ms cubic-bezier(0.2, 0.9, 0.3, 1), opacity 110ms ease';
+        boardEl.style.transform = `translate3d(${goingNext ? -bw * 0.38 : bw * 0.38}px, 0, 0)`;
+        boardEl.style.opacity = '0.35';
+        setTimeout(() => {
+          resetBoardDragVisual(false);
+          if (goingNext) stepRootFolio(1, document.querySelector('.macro-plate.is-core'));
+          else goUpLevel();
+        }, 105);
+        return;
+      }
+    }
+    resetBoardDragVisual(true);
+    const insideScroll = startTarget && startTarget.closest && startTarget.closest('.shelf-scroll, .art-body');
+    if (!insideScroll && ay > ax * 1.25 && ay > 54 && dt < 520) {
+      if (dy < 0) openIndexSheet(); else openSheet('tunerSheet');
+    }
+  };
+
+  boardWrap.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || !canSwipeTarget(e.target)) { bGesture = null; return; }
+    const t = e.touches[0];
+    bGesture = { x0: t.clientX, y0: t.clientY, lastX: t.clientX, lastT: Date.now(), t0: Date.now(), vx: 0, dx: 0, dy: 0, axis: null, target: e.target };
+  }, { passive: true });
+
+  boardWrap.addEventListener('touchmove', (e) => {
+    if (!bGesture || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const now = Date.now();
+    const dx = t.clientX - bGesture.x0;
+    const dy = t.clientY - bGesture.y0;
+    const dtStep = Math.max(1, now - bGesture.lastT);
+    bGesture.vx = (t.clientX - bGesture.lastX) / dtStep;
+    bGesture.lastX = t.clientX;
+    bGesture.lastT = now;
+    bGesture.dx = dx;
+    bGesture.dy = dy;
+
+    if (!bGesture.axis && Math.hypot(dx, dy) > 8) {
+      if (Math.abs(dx) >= Math.abs(dy) * 1.02) bGesture.axis = 'x';
+      else bGesture.axis = 'y';
+    }
+    if (bGesture.axis === 'x') {
+      e.preventDefault();
+      applyBoardDragVisual(dx);
+    }
+  }, { passive: false });
+
+  boardWrap.addEventListener('touchend', () => {
+    if (!bGesture) return;
+    const g = bGesture;
+    bGesture = null;
+    finishBoardGesture(g.dx, g.dy, Date.now() - g.t0, g.vx, g.target);
+  }, { passive: true });
+
+  boardWrap.addEventListener('touchcancel', () => {
+    if (!bGesture) return;
+    bGesture = null;
+    resetBoardDragVisual(true);
+  }, { passive: true });
+
+  // Desktop mouse pointer fallback (works on Canvas preview & desktop browsers)
+  let mGesture = null;
+  boardWrap.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch' || e.button !== 0 || !canSwipeTarget(e.target)) return;
+    mGesture = { x0: e.clientX, y0: e.clientY, lastX: e.clientX, lastT: Date.now(), t0: Date.now(), vx: 0, axis: null, target: e.target };
+  });
+  boardWrap.addEventListener('pointermove', (e) => {
+    if (!mGesture || e.pointerType === 'touch') return;
+    const now = Date.now();
+    const dx = e.clientX - mGesture.x0, dy = e.clientY - mGesture.y0;
+    mGesture.vx = (e.clientX - mGesture.lastX) / Math.max(1, now - mGesture.lastT);
+    mGesture.lastX = e.clientX; mGesture.lastT = now;
+    if (!mGesture.axis && Math.hypot(dx, dy) > 10) mGesture.axis = Math.abs(dx) >= Math.abs(dy) * 1.05 ? 'x' : 'y';
+    if (mGesture.axis === 'x') applyBoardDragVisual(dx);
+  });
+  const endMouseGesture = (e) => {
+    if (!mGesture || e.pointerType === 'touch') return;
+    const g = mGesture; mGesture = null;
+    finishBoardGesture(e.clientX - g.x0, e.clientY - g.y0, Date.now() - g.t0, g.vx, g.target);
+  };
+  boardWrap.addEventListener('pointerup', endMouseGesture);
+  boardWrap.addEventListener('pointercancel', () => { if (mGesture) { mGesture = null; resetBoardDragVisual(true); } });
+  // Prevent accidental click on plates/tiles right after a horizontal drag
+  boardWrap.addEventListener('click', (e) => {
+    if (Date.now() < suppressBoardClickUntil) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
+
+  let vSwipe = null;
+  const isViewerInteractiveTarget = (t) => Boolean(t && t.closest && t.closest('canvas, input, textarea, select, button, .volvelle-wrap, .baro-interactive-box'));
+  viewer.addEventListener('touchstart', (e) => {
+    if (!viewer.classList.contains('is-open') || e.touches.length !== 1) { vSwipe = null; return; }
+    if (isViewerInteractiveTarget(e.target)) { vSwipe = null; return; }
+    const t = e.touches[0];
+    vSwipe = {
+      x: t.clientX,
+      y: t.clientY,
+      dy: 0,
+      dx: 0,
+      t0: Date.now(),
+      atTop: (viewerContent ? viewerContent.scrollTop <= 2 : true),
+      dragging: false
+    };
+  }, { passive: true });
+  viewer.addEventListener('touchmove', (e) => {
+    if (!vSwipe || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    vSwipe.dx = t.clientX - vSwipe.x;
+    vSwipe.dy = t.clientY - vSwipe.y;
+    if (!vSwipe.atTop) return;
+    if (vSwipe.dy > 14 && vSwipe.dy > Math.abs(vSwipe.dx) * 1.15) {
+      vSwipe.dragging = true;
+      e.preventDefault();
+      viewer.style.transition = 'none';
+      const dragY = Math.min(220, vSwipe.dy * 0.72);
+      viewer.style.transform = `translateY(${dragY.toFixed(1)}px)`;
+    }
+  }, { passive: false });
+  const endViewerTouch = () => {
+    if (!vSwipe) return;
+    const s = vSwipe;
+    vSwipe = null;
+    viewer.style.transition = '';
+    const dt = Date.now() - s.t0;
+    const isFlickDown = s.atTop && s.dy > Math.abs(s.dx) * 1.15 && (s.dy > 58 || (s.dy > 32 && dt < 260));
+    viewer.style.transform = '';
+    if (isFlickDown) closeViewer();
+  };
+  viewer.addEventListener('touchend', endViewerTouch, { passive: true });
+  viewer.addEventListener('touchcancel', () => {
+    vSwipe = null;
+    viewer.style.transition = '';
+    viewer.style.transform = '';
+  }, { passive: true });
+  // Mouse pointer fallback for desktop browsers
+  let vMouseY = null;
+  viewer.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch' || isViewerInteractiveTarget(e.target)) return;
+    vMouseY = e.clientY;
+  });
+  viewer.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'touch') return;
+    if (vMouseY !== null && e.clientY - vMouseY > 68 && (!viewerContent || viewerContent.scrollTop <= 2)) closeViewer();
+    vMouseY = null;
+  });
+
+  const toastEl = document.getElementById('toast');
+  const toastUndoBtn = document.getElementById('toastUndoBtn');
+  let toastTimer = null, toastStartX = null;
+  function hideToast() { toastEl.classList.remove('is-shown'); if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; } }
+  function showToast(msg, undoable = false) {
+    document.getElementById('toastMsg').textContent = msg;
+    toastUndoBtn.classList.toggle('is-shown', Boolean(undoable && undoStack.length > 0));
+    toastEl.classList.add('is-shown');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, undoable ? 3600 : 1800);
+  }
+  toastUndoBtn.addEventListener('click', (e) => { e.stopPropagation(); hideToast(); performUndo(); });
+  toastEl.addEventListener('click', hideToast);
+  toastEl.addEventListener('pointerdown', (e) => { toastStartX = e.clientX; });
+  toastEl.addEventListener('pointerup', (e) => { if (toastStartX !== null && Math.abs(e.clientX - toastStartX) > 20) hideToast(); toastStartX = null; });
+
+  function openSheet(id) { closeAllSheets(); document.getElementById(id).classList.add('is-open'); playSfx('tap'); }
+  function closeAllSheets() { document.querySelectorAll('.sheet-backdrop').forEach(s => s.classList.remove('is-open')); }
+  function safeEvalMath(expr) {
+    const clean = expr.replace(/\s+/g, '');
+    if (!/^[0-9+\-*/().]+$/.test(clean) || !/[+\-*/]/.test(clean)) return null;
+    try {
+      const val = Function(`"use strict"; return (${clean});`)();
+      if (typeof val === 'number' && Number.isFinite(val)) return val;
+    } catch (_) {}
+    return null;
+  }
+
+  function renderClassifiedDirectory(query = '') {
+    const q = query.trim().toLowerCase();
+    const calcBox = document.getElementById('telegraphCalc');
+    const ans = safeEvalMath(q);
+    if (ans !== null) {
+      document.getElementById('telegraphExpr').textContent = q;
+      document.getElementById('telegraphAns').textContent = `= ${Number(ans.toFixed(4)).toLocaleString()}`;
+      calcBox.classList.add('is-shown');
+    } else {
+      calcBox.classList.remove('is-shown');
+    }
+
+    // Render MRU strip (Recent Type) when query is empty, excluding uninstalled apps
+    const mruSec = document.getElementById('mruSection');
+    const mruStrip = document.getElementById('mruStrip');
+    if (mruSec && mruStrip) {
+      const validMru = !q && Array.isArray(state.recentApps)
+        ? state.recentApps.map(r => APP_CATALOG.find(a => (r.pkg && a.pkg === r.pkg) || (r.id && a.id === r.id) || (r.url && a.url === r.url))).filter(Boolean).slice(0, 6)
+        : [];
+      mruSec.style.display = validMru.length ? '' : 'none';
+      mruStrip.innerHTML = '';
+      validMru.forEach((app, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mru-chip';
+        const iconUrl = getNativeCopperplateIcon(app.pkg || '');
+        btn.innerHTML = iconUrl
+          ? `<img class="mru-chip-icon" src="${iconUrl}" alt=""><span class="mru-chip-name">${escapeHtml(app.name)}</span>`
+          : `<span class="mru-chip-glyph">${escapeHtml((app.glyph || 'A').slice(0, 2))}</span><span class="mru-chip-name">${escapeHtml(app.name)}</span>`;
+        btn.addEventListener('click', () => {
+          closeAllSheets(); playSfx('musica', idx);
+          recordRecentApp(app);
+          if (launchNativeOrUrl(app.url, app.name, app.pkg)) return;
+          openLeafViewer(null, { type: 'app', config: { glyph: app.glyph, name: app.name, url: app.url || '' } });
+        });
+        mruStrip.appendChild(btn);
+      });
+    }
+
+    const grid = document.getElementById('classifiedGrid');
+    grid.innerHTML = '';
+    const filtered = APP_CATALOG.filter(a => !q || (a.name || '').toLowerCase().includes(q) || (a.cat || '').toLowerCase().includes(q) || (a.glyph || '').toLowerCase().includes(q) || (a.pkg || '').toLowerCase().includes(q) || (a.url || '').toLowerCase().includes(q));
+    document.getElementById('classifiedCount').textContent = `${filtered.length} APPS`;
+    filtered.forEach((app, idx) => {
+      const card = document.createElement('button');
+      card.type = 'button'; card.className = 'classified-card';
+      const bCnt = app.pkg && androidBadges[app.pkg] ? androidBadges[app.pkg] : 0;
+      const bTag = bCnt > 0 ? ` [${bCnt}]` : '';
+      card.innerHTML = `<span class="classified-glyph">${escapeHtml(app.glyph)}</span><span class="classified-meta"><span class="classified-name">${escapeHtml(app.name)}${bTag}</span><span class="classified-cat">${escapeHtml(app.cat || 'APP')}</span></span><span class="classified-edit-btn" title="URL・名称を編集">✎</span>`;
+      card.querySelector('.classified-edit-btn').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openAppEditor(app.id);
+      });
+      card.addEventListener('click', () => {
+        closeAllSheets(); playSfx('musica', idx);
+        recordRecentApp(app);
+        if (launchNativeOrUrl(app.url, app.name, app.pkg)) return;
+        openLeafViewer(null, { type: 'app', config: { glyph: app.glyph, name: app.name, url: app.url || '' } });
+      });
+      grid.appendChild(card);
+    });
+  }
+
+  document.querySelectorAll('[data-idx-tab]').forEach(tab => tab.addEventListener('click', () => {
+    const t = tab.dataset.idxTab;
+    document.querySelectorAll('[data-idx-tab]').forEach(x => x.classList.toggle('is-active', x === tab));
+    document.getElementById('idxTabApps').style.display = t === 'apps' ? 'flex' : 'none';
+    document.getElementById('idxTabFolios').style.display = t === 'folios' ? 'flex' : 'none';
+    playSfx('tap');
+  }));
+
+  document.getElementById('telegraphInput').addEventListener('input', (e) => {
+    renderClassifiedDirectory(e.target.value);
+    playSfx('tap');
+  });
+
+  document.querySelectorAll('#segFocusShift .seg-btn').forEach(b => b.addEventListener('click', () => {
+    const ed = b.dataset.ed, m = EDITION_META[ed];
+    state.edition = ed; state.font = m.font; state.substrate = m.sub; state.bleed = m.bleed;
+    saveState(); syncVisualTheme(); renderBackingSubstrate(); renderBoard(false); closeAllSheets();
+    playSfx('musica', 4); showToast(`紙面切替：${b.textContent}`);
+  }));
+
+  function collectTreeLeaves(node, out = []) {
+    if (!node) return out;
+    if (node.dir && node.a && node.b) {
+      collectTreeLeaves(node.a, out);
+      collectTreeLeaves(node.b, out);
+      return out;
+    }
+    out.push(node);
+    return out;
+  }
+
+  function collectAllLeavesForBoard(boardKey, fallbackDepth = null) {
+    const leaves = [];
+    const plateCount = Math.max(1, getBoardDensity(boardKey) - 1);
+    const isCurrent = String(boardKey) === String(currentBoardKey());
+    if (isCurrent) {
+      for (let i = 0; i < plateCount; i++) {
+        collectTreeLeaves(getPlateTree(state.depth, i), leaves);
+      }
+      return leaves;
+    }
+    const prefix = `${boardKey}_`;
+    const matchedIdx = [];
+    Object.keys(state.layouts).forEach(k => {
+      if (k.startsWith(prefix)) {
+        const idx = Number(k.slice(prefix.length));
+        if (!Number.isNaN(idx)) matchedIdx.push(idx);
+      }
+    });
+    if (matchedIdx.length > 0) {
+      matchedIdx.sort((a, b) => a - b).forEach(i => {
+        collectTreeLeaves(state.layouts[`${boardKey}_${i}`], leaves);
+      });
+    } else if (fallbackDepth !== null) {
+      for (let i = 0; i < plateCount; i++) {
+        collectTreeLeaves(createDefaultTreeForPlate(fallbackDepth, i), leaves);
+      }
+    }
+    return leaves;
+  }
+
+  function describeLeafForLedger(node) {
+    const cfg = node.config || {};
+    const typeMap = {
+      article: { badge: '記事', title: cfg.headline || '記事見出し', detail: (cfg.body || '').slice(0, 26) || '活版記事欄' },
+      clock:   { badge: '時計', title: cfg.label || 'CHRONOMETER', detail: '懐中時計・ヴォルヴェル' },
+      weather: { badge: '気象', title: cfg.city || 'TOYAMA BAY', detail: `${cfg.temp ?? 9}°C · ${cfg.hpa ?? 1018.4} hPa` },
+      shelf:   { badge: '棚',   title: cfg.kicker || cfg.title || 'APP SHELF', detail: `${(cfg.items || []).length} 件の活字スタンプ` },
+      photo:   { badge: '図版', title: cfg.caption || 'PHOTOGRAVURE', detail: '1-bit 銅版画標本' },
+      portal:     { badge: '階層', title: cfg.title || 'SUB-FOLIO', detail: cfg.subtitle || '内部階層入口' },
+      memo:       { badge: '電報', title: cfg.title || 'TELEGRAM', detail: `${(cfg.items || []).filter(x => !x.done).length} 件の未完了メモ` },
+      almanac:    { badge: '暦',   title: 'ALMANAC · 暦と予定', detail: '月齢・日没・直近予定1件' },
+      phonograph: { badge: '音楽', title: 'PHONOGRAPH · 蓄音機', detail: '再生中ジャケット1bit表示' }
+    };
+    return typeMap[node.type] || { badge: '区画', title: node.type || 'MODULE', detail: '' };
+  }
+
+  function makeDefaultConfigForType(type) {
+    const d = FOLIO_DISPATCHES[state.depth % FOLIO_DISPATCHES.length];
+    if (type === 'article') return { kicker: 'ARTICLE', sideTag: 'EDITION', headline: 'NEW COLUMN', headlineJp: '', body: '組版モードまたは「この枠を編集」からサイトURL・RSSを設定できます。', seed: state.depth + 1 };
+    if (type === 'clock') return { label: 'TOYAMA · JST' };
+    if (type === 'weather') return { city: d.city || 'TOYAMA', temp: d.temp ?? 9, hpa: d.hpa ?? 1018.4, note: d.note || '視程良好', seed: state.depth + 1 };
+    if (type === 'shelf') return { kicker: 'APP SHELF', hAlign: 'left', vAlign: 'bottom', sqSize: 40, items: APP_CATALOG.slice(0, 6).map(a => ({ ...a, imgSrc: '' })) };
+    if (type === 'photo') return { caption: 'PLATE', filter: 'halftone', seed: Math.floor(Math.random() * 3) };
+    if (type === 'memo') return { title: 'TELEGRAM · 三行電報', items: [{ id: nextId(), text: '今日のタスクを1行入力', done: false }] };
+    if (type === 'almanac') return { manualTime: '', manualEvent: '' };
+    if (type === 'phonograph') return { demoTrack: { active: false } };
+    if (type === 'portal') {
+      return { targetId: 'sub_' + nextId(), title: '新設小面', subtitle: 'タップして開く ↗' };
+    }
+    return {};
+  }
+
+  function addModuleToCurrentBoard(type) {
+    const key = currentBoardKey();
+    const leaves = collectAllLeavesForBoard(key, state.depth);
+    if (!leaves.length) return;
+    pushLayoutUndo();
+    const targetLeaf = leaves[leaves.length - 1];
+    const dir = leaves.length % 2 === 0 ? 'h' : 'v';
+    const found = findLeafGlobally(targetLeaf.id);
+    if (!found) return;
+    const newLeaf = {
+      id: nextId(),
+      type,
+      rules: type === 'shelf' ? 'horiz' : 'none',
+      alpha: 1,
+      config: makeDefaultConfigForType(type)
+    };
+    const splitNode = { id: nextId(), dir, ratio: 0.5, a: found.node, b: newLeaf };
+    if (!found.parent) state.layouts[found.key] = splitNode;
+    else found.parent[found.branch] = splitNode;
+    state.selectedLeafId = newLeaf.id;
+    saveState();
+    renderBoard(false);
+    if (document.getElementById('ledgerSheet').classList.contains('is-open')) renderLedgerList();
+    if (document.getElementById('indexSheet').classList.contains('is-open')) renderFolioTree();
+    const info = describeLeafForLedger(newLeaf);
+    showToast(`「${info.badge}：${info.title}」を現在の面に追加しました`, true);
+    playSfx('musica', 5);
+  }
+
+  function renderLedgerList() {
+    const key = currentBoardKey();
+    const leaves = collectAllLeavesForBoard(key, state.depth);
+    const labelEl = document.getElementById('ledgerBoardLabel');
+    const countEl = document.getElementById('ledgerCount');
+    const listEl = document.getElementById('ledgerList');
+    if (!listEl) return;
+    const boardTitle = state.boardStack.length
+      ? state.boardStack.map(s => s.title).join(' › ')
+      : (EDITION_NAMES[state.depth] || `第${state.depth}面`);
+    if (labelEl) labelEl.textContent = boardTitle;
+    if (countEl) countEl.textContent = `${leaves.length} PLATES`;
+    listEl.innerHTML = '';
+    leaves.forEach((leaf, idx) => {
+      const info = describeLeafForLedger(leaf);
+      const row = document.createElement('div');
+      row.className = 'ledger-row';
+      row.innerHTML = `
+        <div class="ledger-meta">
+          <div class="ledger-head">
+            <span class="ledger-badge">${String(idx + 1).padStart(2, '0')} ${escapeHtml(info.badge)}</span>
+            <span class="ledger-title">${escapeHtml(info.title)}</span>
+          </div>
+          <span class="ledger-sub">${escapeHtml(info.detail)}</span>
+        </div>
+        <div class="ledger-actions">
+          <button class="ledger-mini-btn" data-act="edit" type="button">編集</button>
+          <button class="ledger-mini-btn danger" data-act="del" type="button">削除</button>
+        </div>
+      `;
+      row.querySelector('[data-act="edit"]').addEventListener('click', () => {
+        closeAllSheets();
+        setEditMode(true, leaf.id);
+        openModInspector(leaf.id);
+      });
+      row.querySelector('[data-act="del"]').addEventListener('click', () => {
+        state.selectedLeafId = leaf.id;
+        mergeLeaf(leaf.id);
+        renderLedgerList();
+      });
+      listEl.appendChild(row);
+    });
+  }
+
+  function openLedgerSheet() {
+    renderLedgerList();
+    openSheet('ledgerSheet');
+  }
+
+  function jumpToFolioPath(depth, stackPath) {
+    runPythagoraAndCascade(null, () => {
+      state.depth = depth;
+      state.boardStack = stackPath.map(s => ({ id: s.id, title: s.title }));
+      state.selectedLeafId = null;
+      renderBoard(state.mech === 'gc-roll');
+    });
+  }
+
+
+  function getActiveRootFolios() {
+    const del = new Set(Array.isArray(state.deletedFolios) ? state.deletedFolios : []);
+    const set = new Set([0, 1, 2, 3, 4]);
+    (Array.isArray(state.extraFolios) ? state.extraFolios : []).forEach(n => { if (n > 0) set.add(n); });
+    Object.keys(state.layouts || {}).forEach(k => {
+      const m = /^(\d+)_\d+$/.exec(k);
+      if (m) set.add(Number(m[1]));
+    });
+    if (state.depth > 0 && !del.has(state.depth)) set.add(state.depth);
+    del.forEach(n => { if (n > 0) set.delete(n); });
+    return Array.from(set).sort((a, b) => a - b);
+  }
+
+  function stepRootFolio(delta, originEl = null) {
+    const list = getActiveRootFolios();
+    const curIdx = list.indexOf(state.depth);
+    if (delta > 0) {
+      if (curIdx >= 0 && curIdx < list.length - 1) {
+        diveToDepth(list[curIdx + 1], originEl);
+      } else {
+        const nextNum = (list.length ? list[list.length - 1] : 0) + 1;
+        state.deletedFolios = (state.deletedFolios || []).filter(n => n !== nextNum);
+        if (!state.extraFolios.includes(nextNum)) state.extraFolios.push(nextNum);
+        diveToDepth(nextNum, originEl);
+      }
+    } else if (delta < 0) {
+      if (curIdx > 0) diveToDepth(list[curIdx - 1], originEl);
+    }
+  }
+
+  const MINI_TYPE_LABELS = {
+    article: '記事', shelf: '棚', clock: '時計', weather: '気象', photo: '写真', portal: '入口', memo: '電報', almanac: '暦', phonograph: '音楽', app: 'APP'
+  };
+
+  function buildFolioMiniSvg(boardKey, fallbackDepth) {
+    const W = 100, H = 128;
+    const density = getBoardDensity(boardKey);
+    const plates = computeGoldenPlates(W - 4, H - 14, density, getBoardCoreMode(boardKey), getBoardCoreRatio(boardKey));
+    const rects = [];
+
+    function walkNode(node, x, y, w, h) {
+      if (!node) return;
+      if (node.dir && node.a && node.b) {
+        const r = Math.max(0.18, Math.min(0.82, node.ratio || 0.5));
+        if (node.dir === 'v') {
+          walkNode(node.a, x, y, w * r, h);
+          walkNode(node.b, x + w * r, y, w * (1 - r), h);
+        } else {
+          walkNode(node.a, x, y, w, h * r);
+          walkNode(node.b, x, y + h * r, w, h * (1 - r));
+        }
+      } else {
+        rects.push({ x, y, w, h, type: node.type || 'article' });
+      }
+    }
+
+    const plateCount = Math.max(1, plates.length - 1);
+    for (let i = 0; i < plateCount; i++) {
+      const p = plates[i];
+      const key = `${boardKey}_${i}`;
+      const tree = state.layouts[key] || createDefaultTreeForPlate(fallbackDepth != null ? fallbackDepth : 1, i);
+      walkNode(tree, p.x + 2, p.y + 12, p.w, p.h);
+    }
+    const lastP = plates[plates.length - 1];
+    if (lastP) rects.push({ x: lastP.x + 2, y: lastP.y + 12, w: lastP.w, h: lastP.h, type: 'portal', isCore: true });
+
+    const cellsSvg = rects.map(rc => {
+      const fill = rc.isCore ? 'var(--ink)' : (rc.type === 'photo' || rc.type === 'weather' ? 'var(--paper)' : 'var(--paper-card)');
+      const txtCol = rc.isCore ? 'var(--paper-card)' : 'var(--ink)';
+      const lbl = rc.isCore ? '次面' : (MINI_TYPE_LABELS[rc.type] || '枠');
+      const showLbl = rc.w >= 14 && rc.h >= 12;
+      return `<rect x="${rc.x.toFixed(1)}" y="${rc.y.toFixed(1)}" width="${Math.max(1, rc.w).toFixed(1)}" height="${Math.max(1, rc.h).toFixed(1)}" fill="${fill}" stroke="var(--ink)" stroke-width="0.9"/>`
+        + (showLbl ? `<text x="${(rc.x + rc.w / 2).toFixed(1)}" y="${(rc.y + rc.h / 2 + 2.3).toFixed(1)}" text-anchor="middle" font-size="6.4" font-weight="700" fill="${txtCol}">${lbl}</text>` : '');
+    }).join('');
+
+    return `<svg class="folio-mini-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true">
+      <rect x="2" y="2" width="${W - 4}" height="8" fill="var(--ink)"/>
+      <line x1="2" y1="11" x2="${W - 2}" y2="11" stroke="var(--ink)" stroke-width="0.8"/>
+      ${cellsSvg}
+    </svg>`;
+  }
+
+  let selectedFolioKeys = new Set();
+
+  function updateFolioBulkBar() {
+    const delBtn = document.getElementById('btnFolioBulkDel');
+    if (delBtn) {
+      delBtn.disabled = selectedFolioKeys.size === 0;
+      delBtn.textContent = `一括削除 (${selectedFolioKeys.size})`;
+    }
+  }
+
+  function removePortalReferences(targetId) {
+    Object.keys(state.layouts || {}).forEach(k => {
+      const leaves = [];
+      collectTreeLeaves(state.layouts[k], leaves);
+      leaves.forEach(lf => {
+        if (lf.type === 'portal' && lf.config && lf.config.targetId === targetId) {
+          lf.type = 'article';
+          lf.config = { kicker: 'DISPATCH', headline: 'SILENT PRESS', body: '' };
+        }
+      });
+    });
+  }
+
+  function bulkDeleteSelectedFolios() {
+    if (selectedFolioKeys.size === 0) return;
+    pushLayoutUndo();
+    let deletedCount = 0;
+    let needResetToZero = false;
+
+    selectedFolioKeys.forEach(token => {
+      if (token.startsWith('root:')) {
+        const d = Number(token.slice(5));
+        if (Number.isNaN(d) || d <= 0) return;
+        const prefix = `${d}_`;
+        Object.keys(state.layouts).forEach(k => { if (k.startsWith(prefix)) delete state.layouts[k]; });
+        if (state.boardDensities) delete state.boardDensities[String(d)];
+        if (state.boardCoreModes) delete state.boardCoreModes[String(d)];
+        if (state.boardCoreRatios) delete state.boardCoreRatios[String(d)];
+        state.extraFolios = (state.extraFolios || []).filter(n => n !== d);
+        if (!state.deletedFolios.includes(d)) state.deletedFolios.push(d);
+        if (state.depth === d) needResetToZero = true;
+        deletedCount++;
+      } else if (token.startsWith('sub:')) {
+        const tid = token.slice(4);
+        const prefix = `${tid}_`;
+        Object.keys(state.layouts).forEach(k => { if (k.startsWith(prefix)) delete state.layouts[k]; });
+        if (state.boardDensities) delete state.boardDensities[tid];
+        if (state.boardCoreRatios) delete state.boardCoreRatios[tid];
+        if (state.boardCoreModes) delete state.boardCoreModes[tid];
+        removePortalReferences(tid);
+        if (state.boardStack.some(b => b.id === tid)) needResetToZero = true;
+        deletedCount++;
+      }
+    });
+
+    if (typeof purgeOrphanSubLayouts === 'function') purgeOrphanSubLayouts();
+    selectedFolioKeys.clear();
+    if (needResetToZero) {
+      state.depth = 0;
+      state.boardStack = [];
+      state.selectedLeafId = null;
+    }
+    saveState();
+    renderBoard(false);
+    renderFolioTree();
+    playSfx('snap');
+    showToast(`${deletedCount} 面を一括削除しました`);
+  }
+
+  function renderFolioTree() {
+    const list = document.getElementById('dirList');
+    if (!list) return;
+    list.innerHTML = '';
+    const activeRoots = getActiveRootFolios();
+    let totalNodes = 0;
+    const validKeys = new Set();
+
+    function isSameStack(d, stack) {
+      if (d !== state.depth || stack.length !== state.boardStack.length) return false;
+      for (let i = 0; i < stack.length; i++) {
+        if (stack[i].id !== state.boardStack[i].id) return false;
+      }
+      return true;
+    }
+
+    function createFolioCard({ token, deletable, badge, title, leafCount, boardKey, fallbackDepth, rootDepth, stack }) {
+      totalNodes++;
+      if (deletable) validKeys.add(token);
+      const isCur = isSameStack(rootDepth, stack);
+      const isSel = deletable && selectedFolioKeys.has(token);
+      const card = document.createElement('div');
+      card.className = 'folio-card' + (isCur ? ' is-current' : '') + (isSel ? ' is-selected' : '');
+      card.innerHTML = `
+        <div class="folio-card-top">
+          ${deletable ? `<input class="folio-card-chk" type="checkbox" ${isSel ? 'checked' : ''} aria-label="選択">` : `<span class="folio-base-pill">基準面</span>`}
+          <span>${escapeHtml(badge)} · ${leafCount}枠</span>
+        </div>
+        <div class="folio-preview-wrap">${buildFolioMiniSvg(boardKey, fallbackDepth)}</div>
+        <div class="folio-card-name" title="${escapeAttr(title)}">${escapeHtml(title)}</div>
+        <div class="folio-card-actions">
+          <button class="folio-act-btn" data-act="open" type="button">開く</button>
+          <button class="folio-act-btn" data-act="edit" type="button">✂ 組版</button>
+        </div>
+      `;
+      const chk = card.querySelector('.folio-card-chk');
+      if (chk) {
+        chk.addEventListener('change', (e) => {
+          e.stopPropagation();
+          if (chk.checked) selectedFolioKeys.add(token);
+          else selectedFolioKeys.delete(token);
+          card.classList.toggle('is-selected', chk.checked);
+          updateFolioBulkBar();
+          playSfx('tap');
+        });
+      }
+      const goFolio = (enterEdit) => {
+        closeAllSheets();
+        jumpToFolioPath(rootDepth, stack);
+        if (enterEdit) setTimeout(() => toggleEditMode(true), state.mech === 'instant' ? 10 : 220);
+      };
+      card.querySelector('.folio-preview-wrap').addEventListener('click', () => goFolio(false));
+      card.querySelector('[data-act="open"]').addEventListener('click', () => goFolio(false));
+      card.querySelector('[data-act="edit"]').addEventListener('click', () => goFolio(true));
+      list.appendChild(card);
+    }
+
+    function appendSubPortals(rootDepth, parentKey, stackSoFar, visited, indentLevel) {
+      const leaves = collectAllLeavesForBoard(parentKey, indentLevel === 1 ? rootDepth : null);
+      const portals = leaves.filter(l => l.type === 'portal');
+      portals.forEach((p) => {
+        const cfg = p.config || (p.config = {});
+        if (!cfg.targetId) cfg.targetId = 'sub_' + p.id;
+        const tid = cfg.targetId;
+        if (visited.has(tid)) return;
+        const nextVisited = new Set(visited);
+        nextVisited.add(tid);
+        const nextStack = stackSoFar.concat([{ id: tid, title: cfg.title || 'SUB-FOLIO' }]);
+        const childLeaves = collectAllLeavesForBoard(tid, null);
+        createFolioCard({
+          token: `sub:${tid}`,
+          deletable: true,
+          badge: `L${indentLevel} 子面`,
+          title: `└ ${cfg.title || 'SUB-FOLIO'}`,
+          leafCount: childLeaves.length || (getBoardDensity(tid) - 1),
+          boardKey: tid,
+          fallbackDepth: null,
+          rootDepth,
+          stack: nextStack,
+        });
+        if (indentLevel < 5) {
+          appendSubPortals(rootDepth, tid, nextStack, nextVisited, indentLevel + 1);
+        }
+      });
+    }
+
+    activeRoots.forEach(i => {
+      const rootLeaves = collectAllLeavesForBoard(String(i), i);
+      createFolioCard({
+        token: `root:${i}`,
+        deletable: i > 0,
+        badge: `FOLIO ${String(i).padStart(2, '0')}`,
+        title: EDITION_NAMES[i] || `第${i}面：無限新聞`,
+        leafCount: rootLeaves.length,
+        boardKey: String(i),
+        fallbackDepth: i,
+        rootDepth: i,
+        stack: [],
+      });
+      appendSubPortals(i, String(i), [], new Set([String(i)]), 1);
+    });
+
+    // Drop stale selections
+    Array.from(selectedFolioKeys).forEach(k => { if (!validKeys.has(k)) selectedFolioKeys.delete(k); });
+    updateFolioBulkBar();
+
+    const cnt = document.getElementById('valTreeCount');
+    if (cnt) cnt.textContent = `${totalNodes} FOLIOS`;
+  }
+
+  function openIndexSheet() {
+    const inp = document.getElementById('telegraphInput');
+    if (inp) inp.value = '';
+    renderClassifiedDirectory('');
+    document.querySelectorAll('#segFocusShift .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.ed === state.edition));
+    renderFolioTree();
+    openSheet('indexSheet');
+    if (state.indexAutoFocus && inp) setTimeout(() => inp.focus(), 120);
+  }
+
+  // v13: EXTRA WIRE Live Activity Mechanical Timer (5:00 default)
+  let wireSec = 300, wireRunning = false, wirePressTimer = null;
+  const wireBtn = document.getElementById('wireTimerBtn');
+  const wireTxt = document.getElementById('wireTimerTxt');
+  function syncWireUi() {
+    const m = String(Math.floor(wireSec / 60)).padStart(2, '0');
+    const s = String(wireSec % 60).padStart(2, '0');
+    if (wireTxt) wireTxt.textContent = `${m}:${s}`;
+    if (wireBtn) wireBtn.classList.toggle('is-running', wireRunning);
+  }
+  if (wireBtn) {
+    wireBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (wireSec === 0) wireSec = 300;
+      wireRunning = !wireRunning;
+      syncWireUi(); playSfx('musica', wireRunning ? 4 : 1);
+    });
+    wireBtn.addEventListener('pointerdown', () => {
+      wirePressTimer = setTimeout(() => { wireRunning = false; wireSec = 300; syncWireUi(); playSfx('snap'); showToast('電信タイマーを 05:00 にリセット'); }, 550);
+    });
+    const clrW = () => { if (wirePressTimer) { clearTimeout(wirePressTimer); wirePressTimer = null; } };
+    wireBtn.addEventListener('pointerup', clrW); wireBtn.addEventListener('pointercancel', clrW);
+  }
+
+
+
+  document.getElementById('btnUp').addEventListener('click', () => goUpLevel());
+  document.getElementById('btnIndex').addEventListener('click', openIndexSheet);
+  document.getElementById('btnEdit').addEventListener('click', () => { setEditMode(!state.isEditMode); playSfx('snap'); if (state.isEditMode) showToast('組版ON：区画タップで編集・罫線ドラッグ可'); });
+  document.getElementById('btnSfx').addEventListener('click', (e) => { state.sfx = !state.sfx; e.currentTarget.classList.toggle('is-active', state.sfx); saveState(); if (state.sfx) playSfx('tap'); });
+  document.getElementById('btnTuner').addEventListener('click', () => openSheet('tunerSheet'));
+  document.getElementById('ebUndo').addEventListener('click', performUndo);
+  document.getElementById('ebRedo').addEventListener('click', performRedo);
+  const requireLeafSelection = (fn) => {
+    if (state.selectedCore || !state.selectedLeafId) {
+      showToast('黒い核は境界線ドラッグ、または「◉ 核」ボタンで調整できます');
+      return;
+    }
+    fn(state.selectedLeafId);
+  };
+  document.getElementById('ebSplitV').addEventListener('click', () => requireLeafSelection(id => splitLeaf(id, 'v')));
+  document.getElementById('ebSplitH').addEventListener('click', () => requireLeafSelection(id => splitLeaf(id, 'h')));
+  document.getElementById('ebConfig').addEventListener('click', () => requireLeafSelection(id => openModInspector(id)));
+  document.getElementById('ebMerge').addEventListener('click', () => requireLeafSelection(id => mergeLeaf(id)));
+  const ebCoreBtn = document.getElementById('ebCore');
+  if (ebCoreBtn) ebCoreBtn.addEventListener('click', () => {
+    pushLayoutUndo();
+    const cur = getBoardCoreMode();
+    const nxt = cur === 'auto' ? 'mini' : (cur === 'mini' ? 'hidden' : 'auto');
+    setBoardCoreMode(nxt);
+    saveState(); playSfx('snap'); renderBoard(false);
+    showToast(nxt === 'hidden' ? '黒い核を非表示（100%全面編集）' : (nxt === 'mini' ? '黒い核を極小サイズにしました' : '黒い核を標準表示に戻しました'), true);
+  });
+  document.getElementById('closeTuner').addEventListener('click', closeAllSheets);
+  document.getElementById('closeIndex').addEventListener('click', closeAllSheets);
+  document.getElementById('closeMod').addEventListener('click', closeAllSheets);
+  document.getElementById('closeViewer').addEventListener('click', closeViewer);
+  document.querySelectorAll('.sheet-backdrop').forEach(bd => bd.addEventListener('click', (e) => { if (e.target === bd) closeAllSheets(); }));
+
+  document.querySelectorAll('[data-tuner-tab]').forEach(tab => tab.addEventListener('click', () => {
+    const t = tab.dataset.tunerTab;
+    document.querySelectorAll('[data-tuner-tab]').forEach(x => x.classList.toggle('is-active', x === tab));
+    document.getElementById('tunerTabMotion').style.display = t === 'motion' ? 'flex' : 'none';
+    document.getElementById('tunerTabPaper').style.display = t === 'paper' ? 'flex' : 'none';
+  }));
+
+  function syncVisualTheme() {
+    const meta = EDITION_META[state.edition] || EDITION_META.prophet;
+    document.body.dataset.edition = state.edition;
+    document.body.dataset.font = state.font;
+    document.body.dataset.substrate = state.substrate;
+    document.getElementById('mastheadTitle').innerHTML = (state.shell.customTitle && state.shell.customTitle.trim()) ? escapeHtml(state.shell.customTitle.trim()) : meta.titleHtml;
+    document.getElementById('metaEditionTag').textContent = meta.tag;
+    document.getElementById('stripBadge').textContent = meta.badge;
+
+    document.documentElement.style.setProperty('--tile-opacity', (state.tileOpacity / 100).toFixed(2));
+    if (HAS_ANDROID_BRIDGE && typeof window.AndroidBridge.setThemeBackground === 'function') {
+      const paperCol = getComputedStyle(document.body).getPropertyValue('--paper').trim();
+      if (paperCol) { try { window.AndroidBridge.setThemeBackground(paperCol); } catch (_) {} }
+    }
+    const btnIdxF = document.getElementById('btnToggleIndexFocus');
+    if (btnIdxF) {
+      btnIdxF.classList.toggle('is-active', Boolean(state.indexAutoFocus));
+      btnIdxF.textContent = `§INDEX自動キーボード: ${state.indexAutoFocus ? 'ON' : 'OFF'}`;
+    }
+    const btnHomeR = document.getElementById('btnToggleHomeReset');
+    if (btnHomeR) {
+      const on = state.homeResetToFirst !== false;
+      btnHomeR.classList.toggle('is-active', on);
+      btnHomeR.textContent = on ? 'ホーム押下: 第1面へ' : 'ホーム押下: 現在の面を維持';
+    }
+    document.documentElement.style.setProperty('--bleed-opacity', (state.bleed / 100).toFixed(3));
+
+    document.body.classList.toggle('is-instant', state.mech === 'instant');
+    document.getElementById('valMech').textContent = state.mech === 'instant' ? 'INSTANT CUT (0ms)' : state.mech === 'fractal' ? 'VORTEX FOLD' : state.mech === 'spiral-roll' ? 'SPIRAL CASCADE' : state.mech === 'clockwork-vortex' ? 'ESCAPEMENT FOLD' : state.mech === 'roll-cascade' ? 'CUBE CASCADE' : state.mech === 'q-cascade' ? 'QUAD CASCADE' : 'SINGLE ROLL';
+    document.getElementById('valSteps').textContent = `${state.rollSteps} Steps`;
+    document.getElementById('valWave').textContent = `${state.waveMs}ms`;
+    document.getElementById('valDensity').textContent = `${getBoardDensity()} Plates`;
+    document.getElementById('valEdition').textContent = state.edition.toUpperCase();
+    const FONT_LABELS = { prophet: 'WOODBLOCK', classic: 'CLASSIC', surveyor: 'SURVEYOR', cryo: 'CRYO' };
+    document.getElementById('valFont').textContent = FONT_LABELS[state.font] || state.font.toUpperCase();
+    document.getElementById('valSub').textContent = state.substrate.toUpperCase();
+    document.getElementById('valOpacity').textContent = `${state.tileOpacity}%`;
+    document.getElementById('valBleed').textContent = `${state.bleed}%`;
+
+    document.getElementById('rngWave').value = state.waveMs;
+    document.getElementById('rngOpacity').value = state.tileOpacity;
+    document.getElementById('rngBleed').value = state.bleed;
+
+    document.querySelectorAll('#segMech .seg-btn, #segMech2 .seg-btn, #segMech3 .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.val === state.mech));
+    document.querySelectorAll('#segSteps .seg-btn').forEach(b => b.classList.toggle('is-active', Number(b.dataset.val) === state.rollSteps));
+    document.querySelectorAll('#segDensity .seg-btn').forEach(b => b.classList.toggle('is-active', Number(b.dataset.val) === getBoardDensity()));
+    document.querySelectorAll('#segEdition .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.val === state.edition));
+    document.querySelectorAll('#segFont .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.val === state.font));
+    document.querySelectorAll('#segSub .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.val === state.substrate));
+    document.getElementById('btnSfx').classList.toggle('is-active', state.sfx);
+  }
+
+  const TPL_LABELS = { morning: '朝刊一面', observatory: '計器観測盤', study: '書斎アプリ棚', specimen: '図版標本室', quad: '四分割均等', nested: '多階層ポータル' };
+  function applyBoardTemplate(tplId) {
+    pushLayoutUndo();
+    const bk = currentBoardKey();
+    const d = FOLIO_DISPATCHES[state.depth % FOLIO_DISPATCHES.length];
+    const mkShelf = (kicker, start, cnt, sz = 42) => ({ id: nextId(), type: 'shelf', rules: 'horiz', alpha: 1, config: { kicker, hAlign: 'left', vAlign: 'bottom', sqSize: sz, items: APP_CATALOG.slice(start, start + cnt).map(a => ({ ...a, imgSrc: '' })) } });
+    const mkArt = () => ({ id: nextId(), type: 'article', rules: 'none', alpha: 1, config: { kicker: d.kicker, sideTag: d.sideTag, headline: d.headline, headlineJp: d.headlineJp, body: d.body, seed: state.depth + 1 } });
+    const mkClk = () => ({ id: nextId(), type: 'clock', rules: 'none', alpha: 1, config: { label: 'TOYAMA · JST' } });
+    const mkWx = () => ({ id: nextId(), type: 'weather', rules: 'none', alpha: 1, config: { city: d.city, temp: d.temp, hpa: d.hpa, note: d.note, seed: state.depth + 1 } });
+    const mkPhoto = (sd) => ({ id: nextId(), type: 'photo', rules: 'none', alpha: 1, config: { caption: d.caption, filter: 'halftone', seed: sd } });
+    const mkPortal = (title, sub) => ({ id: nextId(), type: 'portal', rules: 'none', alpha: 1, config: { targetId: 'sub_' + nextId(), title, subtitle: sub } });
+
+    for (let i = 0; i < 6; i++) delete state.layouts[`${bk}_${i}`];
+    if (tplId === 'morning') {
+      setBoardDensity(5, bk);
+    } else if (tplId === 'observatory') {
+      setBoardDensity(5, bk);
+      state.layouts[`${bk}_0`] = { id: nextId(), dir: 'v', ratio: 0.48, a: mkClk(), b: mkWx() };
+      state.layouts[`${bk}_1`] = mkPhoto(0);
+      state.layouts[`${bk}_2`] = mkPhoto(2);
+      state.layouts[`${bk}_3`] = mkShelf('INSTRUMENTS', 0, 6, 40);
+    } else if (tplId === 'study') {
+      setBoardDensity(4, bk);
+      state.layouts[`${bk}_0`] = mkShelf('MAIN PRESS SHELF', 0, 12, 44);
+      state.layouts[`${bk}_1`] = { id: nextId(), dir: 'v', ratio: 0.45, a: mkClk(), b: mkArt() };
+      state.layouts[`${bk}_2`] = mkWx();
+    } else if (tplId === 'specimen') {
+      setBoardDensity(5, bk);
+      state.layouts[`${bk}_0`] = { id: nextId(), dir: 'v', ratio: 0.52, a: mkPhoto(0), b: mkPhoto(1) };
+      state.layouts[`${bk}_1`] = mkPhoto(2);
+      state.layouts[`${bk}_2`] = mkArt();
+      state.layouts[`${bk}_3`] = mkClk();
+    } else if (tplId === 'quad') {
+      setBoardDensity(4, bk);
+      state.layouts[`${bk}_0`] = { id: nextId(), dir: 'v', ratio: 0.5, a: mkArt(), b: mkClk() };
+      state.layouts[`${bk}_1`] = { id: nextId(), dir: 'v', ratio: 0.5, a: mkWx(), b: mkShelf('APP SHELF', 0, 8, 40) };
+      state.layouts[`${bk}_2`] = mkPhoto(1);
+    } else if (tplId === 'nested') {
+      setBoardDensity(5, bk);
+      state.layouts[`${bk}_0`] = { id: nextId(), dir: 'v', ratio: 0.5, a: mkPortal('書庫面 · ARCHIVE', 'SUB-FOLIO I ↗'), b: mkPortal('仕事面 · DESK', 'SUB-FOLIO II ↗') };
+      state.layouts[`${bk}_1`] = { id: nextId(), dir: 'v', ratio: 0.5, a: mkPortal('観測室 · LAB', 'SUB-FOLIO III ↗'), b: mkPortal('標本室 · PLATES', 'SUB-FOLIO IV ↗') };
+      state.layouts[`${bk}_2`] = mkClk();
+      state.layouts[`${bk}_3`] = mkShelf('QUICK DOCK', 0, 6, 38);
+    }
+    const lbl = document.getElementById('valTpl');
+    if (lbl) lbl.textContent = TPL_LABELS[tplId] || tplId;
+    document.querySelectorAll('#segTpl1 .seg-btn, #segTpl2 .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.tpl === tplId));
+    purgeOrphanSubLayouts(); saveState(); syncVisualTheme(); renderBoard(false); playSfx('musica', 4);
+    showToast(`組版テンプレート「${TPL_LABELS[tplId]}」を適用しました`, true);
+  }
+  document.querySelectorAll('#segTpl1 .seg-btn, #segTpl2 .seg-btn').forEach(b => b.addEventListener('click', () => applyBoardTemplate(b.dataset.tpl)));
+
+  document.querySelectorAll('#segMech .seg-btn, #segMech2 .seg-btn, #segMech3 .seg-btn').forEach(b => b.addEventListener('click', () => { state.mech = b.dataset.val; saveState(); syncVisualTheme(); updateHeaderUi(); playSfx(state.mech === 'instant' ? 'tap' : 'musica', 3); }));
+  document.querySelectorAll('#segSteps .seg-btn').forEach(b => b.addEventListener('click', () => { state.rollSteps = Number(b.dataset.val); saveState(); syncVisualTheme(); playSfx('snap'); }));
+  document.getElementById('rngWave').addEventListener('input', (e) => { state.waveMs = Number(e.target.value); syncVisualTheme(); saveState(); });
+  document.querySelectorAll('#segDensity .seg-btn').forEach(b => b.addEventListener('click', () => { setBoardDensity(Number(b.dataset.val)); saveState(); syncVisualTheme(); renderBoard(false); playSfx('snap'); }));
+
+  document.querySelectorAll('#segEdition .seg-btn').forEach(b => b.addEventListener('click', () => {
+    const ed = b.dataset.val;
+    const meta = EDITION_META[ed]; if (!meta) return;
+    state.edition = ed; state.font = meta.font; state.substrate = meta.sub; state.bleed = meta.bleed;
+    if (ed !== 'night') state.shell.dayEdition = ed;
+    saveState(); syncVisualTheme(); renderBackingSubstrate(); renderBoard(false); playSfx('snap');
+  }));
+
+  // =========================================================
+  // v35: MORNING / NIGHT EDITION AUTO-SWITCH & EDITION PRESETS
+  // =========================================================
+  let _lastAutoEditionPhase = null;
+  function evaluateAutoEdition(allowFolioSwitch = false) {
+    if (!state.shell || !state.shell.autoEdition) return;
+    const hr = new Date().getHours();
+    const nightStart = Number(state.shell.nightStartHour ?? 22);
+    const morningStart = Number(state.shell.morningStartHour ?? 6);
+    const isNight = (hr >= nightStart || hr < morningStart);
+    const targetEd = isNight ? 'night' : (state.shell.dayEdition || 'prophet');
+    let changed = false;
+    if (state.edition !== targetEd && EDITION_META[targetEd]) {
+      const meta = EDITION_META[targetEd];
+      state.edition = targetEd;
+      state.font = meta.font;
+      state.substrate = meta.sub;
+      state.bleed = meta.bleed;
+      changed = true;
+    }
+    if (allowFolioSwitch && isNight && _lastAutoEditionPhase !== 'night') {
+      const nf = Number(state.shell.nightFolio ?? -1);
+      if (nf >= 0 && state.depth !== nf) {
+        state.boardStack = [];
+        state.depth = nf;
+        changed = true;
+      }
+    }
+    _lastAutoEditionPhase = isNight ? 'night' : 'day';
+    if (changed) {
+      saveState(); syncVisualTheme(); renderBackingSubstrate(); renderBoard(false);
+    }
+  }
+
+  function syncAutoEditionUi() {
+    const on = Boolean(state.shell && state.shell.autoEdition);
+    const btn = document.getElementById('btnToggleAutoEdition');
+    const val = document.getElementById('valAutoEdition');
+    const selH = document.getElementById('selNightHour');
+    const selF = document.getElementById('selNightFolio');
+    if (btn) { btn.classList.toggle('is-active', on); btn.textContent = `時間帯自動切替: ${on ? 'ON' : 'OFF'}`; }
+    if (val) val.textContent = on ? 'AUTO' : 'OFF';
+    if (selH) selH.value = String(state.shell.nightStartHour ?? 22);
+    if (selF) selF.value = String(state.shell.nightFolio ?? -1);
+  }
+
+  document.getElementById('btnToggleAutoEdition')?.addEventListener('click', () => {
+    state.shell.autoEdition = !state.shell.autoEdition;
+    if (state.shell.autoEdition && state.edition !== 'night') state.shell.dayEdition = state.edition;
+    saveState(); syncAutoEditionUi();
+    if (state.shell.autoEdition) evaluateAutoEdition(true);
+    playSfx('tap');
+    showToast(state.shell.autoEdition ? '朝刊 / 深夜版の自動切替をONにしました' : '時間帯自動切替をOFFにしました');
+  });
+  document.getElementById('selNightHour')?.addEventListener('change', (e) => {
+    state.shell.nightStartHour = Number(e.target.value) || 22;
+    saveState(); evaluateAutoEdition(false);
+  });
+  document.getElementById('selNightFolio')?.addEventListener('change', (e) => {
+    state.shell.nightFolio = Number(e.target.value);
+    saveState();
+  });
+
+  function applyBuiltInEditionPreset(kind) {
+    pushLayoutUndo();
+    const bk = currentBoardKey();
+    const pfx = `${bk}_`;
+    Object.keys(state.layouts).forEach(k => { if (k.startsWith(pfx)) delete state.layouts[k]; });
+    if (kind === 'weekday') {
+      setBoardDensity(4, bk);
+      setBoardCoreMode('mini', bk);
+      state.layouts[`${bk}_0`] = {
+        id: nextId(), dir: 'h', ratio: 0.42,
+        a: { id: nextId(), dir: 'v', ratio: 0.5,
+          a: { id: nextId(), type: 'clock', rules: 'none', alpha: 1, config: { label: 'TOYAMA · JST' } },
+          b: { id: nextId(), type: 'almanac', rules: 'none', alpha: 1, config: makeDefaultConfigForType('almanac') }
+        },
+        b: { id: nextId(), type: 'shelf', rules: 'horiz', alpha: 1, config: { kicker: 'WORKDAY SHELF', hAlign: 'left', vAlign: 'bottom', sqSize: 44, colDensity: 4, items: APP_CATALOG.slice(0, 12).map(a => ({ ...a, imgSrc: '' })) } }
+      };
+      state.layouts[`${bk}_1`] = { id: nextId(), type: 'memo', rules: 'horiz', alpha: 1, config: makeDefaultConfigForType('memo') };
+      state.layouts[`${bk}_2`] = { id: nextId(), type: 'weather', rules: 'none', alpha: 1, config: makeDefaultConfigForType('weather') };
+      showToast('「平日・実用版」へ着せ替えました（元に戻す可）');
+    } else if (kind === 'holiday') {
+      setBoardDensity(4, bk);
+      setBoardCoreMode('mini', bk);
+      state.layouts[`${bk}_0`] = { id: nextId(), type: 'photo', rules: 'none', alpha: 1, config: { caption: 'HOLIDAY PLATE', filter: 'halftone', seed: 0 } };
+      state.layouts[`${bk}_1`] = { id: nextId(), type: 'weather', rules: 'none', alpha: 1, config: makeDefaultConfigForType('weather') };
+      state.layouts[`${bk}_2`] = {
+        id: nextId(), dir: 'h', ratio: 0.5,
+        a: { id: nextId(), type: 'phonograph', rules: 'none', alpha: 1, config: makeDefaultConfigForType('phonograph') },
+        b: { id: nextId(), type: 'article', rules: 'none', alpha: 1, config: makeDefaultConfigForType('article') }
+      };
+      showToast('「休日・画報版」へ着せ替えました（元に戻す可）');
+    } else if (kind === 'focus') {
+      setBoardDensity(4, bk);
+      setBoardCoreMode('hidden', bk);
+      state.layouts[`${bk}_0`] = {
+        id: nextId(), dir: 'h', ratio: 0.48,
+        a: { id: nextId(), type: 'clock', rules: 'none', alpha: 1, config: { label: 'SILENT FOCUS' } },
+        b: { id: nextId(), type: 'almanac', rules: 'none', alpha: 1, config: makeDefaultConfigForType('almanac') }
+      };
+      state.layouts[`${bk}_1`] = { id: nextId(), type: 'phonograph', rules: 'none', alpha: 1, config: makeDefaultConfigForType('phonograph') };
+      state.layouts[`${bk}_2`] = { id: nextId(), type: 'memo', rules: 'horiz', alpha: 1, config: makeDefaultConfigForType('memo') };
+      showToast('「集中・無音版」へ着せ替えました（元に戻す可）');
+    }
+    saveState(); renderBoard(false); closeAllSheets(); playSfx('snap');
+  }
+
+  function renderCustomPresetList() {
+    const box = document.getElementById('customPresetList');
+    if (!box) return;
+    const list = Array.isArray(state.editionPresets) ? state.editionPresets : [];
+    if (!list.length) { box.innerHTML = ''; return; }
+    box.innerHTML = '';
+    list.forEach((pr) => {
+      const row = document.createElement('div'); row.className = 'preset-chip-row';
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button'; applyBtn.className = 'action-btn';
+      applyBtn.textContent = `▣ ${pr.name}`;
+      applyBtn.addEventListener('click', () => {
+        pushLayoutUndo();
+        state.layouts = JSON.parse(JSON.stringify(pr.layouts || {}));
+        if (pr.boardDensities) state.boardDensities = JSON.parse(JSON.stringify(pr.boardDensities));
+        if (pr.boardCoreModes) state.boardCoreModes = JSON.parse(JSON.stringify(pr.boardCoreModes));
+        if (pr.boardCoreRatios) state.boardCoreRatios = JSON.parse(JSON.stringify(pr.boardCoreRatios));
+        if (pr.edition && EDITION_META[pr.edition]) state.edition = pr.edition;
+        saveState(); syncVisualTheme(); renderBoard(false); closeAllSheets(); playSfx('snap');
+        showToast(`組版セット「${pr.name}」を適用しました`);
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button'; delBtn.className = 'preset-del-btn'; delBtn.textContent = '×';
+      delBtn.addEventListener('click', () => {
+        state.editionPresets = state.editionPresets.filter(x => x.id !== pr.id);
+        saveState(); renderCustomPresetList(); playSfx('tap');
+      });
+      row.appendChild(applyBtn); row.appendChild(delBtn);
+      box.appendChild(row);
+    });
+  }
+
+  document.querySelectorAll('#segEditionPreset .seg-btn').forEach(b => b.addEventListener('click', () => {
+    applyBuiltInEditionPreset(b.dataset.edp);
+  }));
+  document.getElementById('btnSaveEditionPreset')?.addEventListener('click', () => {
+    const inp = document.getElementById('inpNewPresetName');
+    const name = (inp?.value || '').trim() || `マイ組版 ${(state.editionPresets?.length || 0) + 1}`;
+    if (!Array.isArray(state.editionPresets)) state.editionPresets = [];
+    // Ensure current board plates are materialized into state.layouts before snapshot
+    for (let i = 0; i < Math.max(1, getBoardDensity() - 1); i++) getPlateTree(state.depth, i);
+    state.editionPresets.unshift({
+      id: nextId(),
+      name: name.slice(0, 24),
+      savedAt: Date.now(),
+      edition: state.edition,
+      layouts: JSON.parse(JSON.stringify(state.layouts || {})),
+      boardDensities: JSON.parse(JSON.stringify(state.boardDensities || {})),
+      boardCoreModes: JSON.parse(JSON.stringify(state.boardCoreModes || {})),
+      boardCoreRatios: JSON.parse(JSON.stringify(state.boardCoreRatios || {}))
+    });
+    if (state.editionPresets.length > 10) state.editionPresets = state.editionPresets.slice(0, 10);
+    if (inp) inp.value = '';
+    saveState(); renderCustomPresetList(); playSfx('snap');
+    showToast(`現在の紙面を「${name}」として保存しました`);
+  });
+  document.querySelectorAll('#segFont .seg-btn').forEach(b => b.addEventListener('click', () => {
+    state.font = b.dataset.val; saveState(); syncVisualTheme(); renderBoard(false); playSfx('tap');
+  }));
+  document.querySelectorAll('#segSub .seg-btn').forEach(b => b.addEventListener('click', () => {
+    state.substrate = b.dataset.val; saveState(); syncVisualTheme(); renderBackingSubstrate(); playSfx('tap');
+  }));
+  document.getElementById('rngOpacity').addEventListener('input', (e) => { state.tileOpacity = Number(e.target.value); syncVisualTheme(); saveState(); });
+  document.getElementById('rngBleed').addEventListener('input', (e) => { state.bleed = Number(e.target.value); syncVisualTheme(); saveState(); });
+
+  document.getElementById('btnTestCascade').addEventListener('click', () => {
+    closeAllSheets();
+    runPythagoraAndCascade(document.querySelector('.macro-plate.is-core'), () => renderBoard(false));
+  });
+  document.getElementById('btnTestGC').addEventListener('click', () => { closeAllSheets(); playSfx('roll', 0); renderBoard(true); });
+  document.getElementById('btnResetLayout').addEventListener('click', () => { pushLayoutUndo(); for (let i = 0; i < 6; i++) delete state.layouts[`${currentBoardKey()}_${i}`]; purgeOrphanSubLayouts(); saveState(); closeAllSheets(); renderBoard(false); showToast('初期紙面に戻しました', true); });
+
+  function updateLiveClocks() {
+    if (document.hidden) return;
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0'), mm = String(now.getMinutes()).padStart(2, '0'), ss = String(now.getSeconds()).padStart(2, '0');
+    const strip = document.getElementById('stripClock');
+    if (strip) strip.textContent = strip.dataset.bat ? `${strip.dataset.bat} · ${hh}:${mm}:${ss}` : `${hh}:${mm}:${ss}`;
+    const md = document.getElementById('metaDate');
+    if (md) {
+      const days = ['SUNDAY','MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY'];
+      const mons = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+      const dStr = `${days[now.getDay()]}, ${mons[now.getMonth()]} ${now.getDate()}, ${now.getFullYear()}`;
+      if (md.textContent !== dStr) md.textContent = dStr;
+    }
+    document.querySelectorAll('[data-live-clock="hm"]').forEach(el => {
+      const s = el.querySelector('[data-live-clock="s"]');
+      if (s) { el.firstChild.textContent = `${hh}:${mm}`; s.textContent = `:${ss}`; } else el.textContent = `${hh}:${mm}`;
+    });
+    document.querySelectorAll('[data-live-clock="hms"]').forEach(el => el.textContent = `${hh}:${mm}:${ss}`);
+    document.querySelectorAll('[data-live-clock="solari"]').forEach(el => el.innerHTML = renderSolariHtml(`${hh}:${mm}:${ss}`));
+    liveCanvases.clocks.forEach(it => drawVictorianClock(it.canvas, it.size, now));
+    const vcv = document.getElementById('viewerClockCanvas'); if (vcv && viewer.classList.contains('is-open')) drawVictorianClock(vcv, 188, now);
+    // v13: Monstro 1Hz Idling Breath (Escapement Gear Tick + Core Emblem Counter-Rotation)
+    const secAngle = now.getSeconds() * 3;
+    document.querySelectorAll('.art-woodcut-box canvas').forEach(c => { c.style.transform = `rotate(${secAngle}deg)`; });
+    document.querySelectorAll('.macro-plate.is-core svg').forEach(s => { s.style.transform = `rotate(${-secAngle * 2}deg)`; });
+    // v13: EXTRA WIRE Live Timer Tick
+    if (wireRunning && wireSec > 0) {
+      wireSec--;
+      syncWireUi();
+      if (wireSec === 0) { wireRunning = false; syncWireUi(); playSfx('musica', 5); showToast('電信タイマー完了！'); }
+    }
+    // Live PHONOGRAPH progress bar tick (lightweight style.width update only)
+    if (androidMediaState.active && androidMediaState.isPlaying && androidMediaState.durationMs > 0) {
+      const elapsed = Math.max(0, Date.now() - (androidMediaState._syncedAt || Date.now()));
+      const curPos = Math.min(androidMediaState.durationMs, (androidMediaState.positionMs || 0) + elapsed);
+      const pct = Math.max(0, Math.min(100, (curPos / androidMediaState.durationMs) * 100));
+      document.querySelectorAll('.phono-prog-fill').forEach(el => { el.style.width = `${pct.toFixed(1)}%`; });
+    }
+  }
+
+  function escapeHtml(s) { return String(s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m])); }
+  function escapeAttr(s) { return escapeHtml(s); }
+
+  // v11: Thumb-Index Riffle (Click or Vertical Drag across Right-Edge Tabs)
+  const thumbIndexEl = document.getElementById('thumbIndex');
+  function syncThumbIndex() {
+    if (!thumbIndexEl) return;
+    thumbIndexEl.querySelectorAll('.thumb-tab').forEach(tb => {
+      tb.classList.toggle('is-active', Number(tb.dataset.depth) === state.depth);
+    });
+  }
+  function syncShellChrome() {
+    const sh = state.shell;
+    document.body.classList.toggle('hide-masthead', !sh.showMast);
+    document.body.classList.toggle('hide-strip', !sh.showStrip);
+    document.body.classList.toggle('hide-pstrip', !sh.showPStrip);
+    document.body.classList.toggle('compact-dock', Boolean(sh.compactDock));
+    if (thumbIndexEl) {
+      thumbIndexEl.classList.toggle('is-hidden', sh.thumbPos === 'hidden');
+      thumbIndexEl.classList.toggle('is-left', sh.thumbPos === 'left');
+      thumbIndexEl.style.setProperty('--thumb-y', `${sh.thumbY}%`);
+    }
+    const posMap = { hidden: '非表示', right: '右端', left: '左端' };
+    const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+    setTxt('valThumbPos', posMap[sh.thumbPos] || '非表示');
+    setTxt('valThumbY', `${sh.thumbY}%`);
+    setTxt('valShowMast', sh.showMast ? '表示' : '非表示');
+    setTxt('valShowStrip', sh.showStrip ? '表示' : '非表示');
+    setTxt('valShowPStrip', sh.showPStrip ? '表示' : '非表示');
+    setTxt('valDockSize', sh.compactDock ? 'スリム' : '標準');
+    const rngY = document.getElementById('rngThumbY'); if (rngY) rngY.value = sh.thumbY;
+    const ct = document.getElementById('inpCustomTitle'); if (ct && ct.value !== (sh.customTitle || '')) ct.value = sh.customTitle || '';
+    syncRssTargetSelect();
+    syncAutoEditionUi();
+    renderCustomPresetList();
+    document.querySelectorAll('#segThumbPos .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.val === sh.thumbPos));
+    document.querySelectorAll('#segShowMast .seg-btn').forEach(b => b.classList.toggle('is-active', (b.dataset.val === '1') === Boolean(sh.showMast)));
+    document.querySelectorAll('#segShowStrip .seg-btn').forEach(b => b.classList.toggle('is-active', (b.dataset.val === '1') === Boolean(sh.showStrip)));
+    document.querySelectorAll('#segShowPStrip .seg-btn').forEach(b => b.classList.toggle('is-active', (b.dataset.val === '1') === Boolean(sh.showPStrip)));
+    document.querySelectorAll('#segDockSize .seg-btn').forEach(b => b.classList.toggle('is-active', (b.dataset.val === '1') === Boolean(sh.compactDock)));
+  }
+
+  document.getElementById('ebShell').addEventListener('click', () => { syncShellChrome(); openSheet('shellSheet'); });
+  document.getElementById('closeShell').addEventListener('click', closeAllSheets);
+  ['.masthead', '.edition-strip', '.prophet-strip'].forEach(sel => {
+    const el = document.querySelector(sel);
+    if (el) el.addEventListener('click', (e) => {
+      if (!state.isEditMode) return;
+      e.stopPropagation(); syncShellChrome(); openSheet('shellSheet');
+    });
+  });
+
+  document.querySelectorAll('#segThumbPos .seg-btn').forEach(b => b.addEventListener('click', () => {
+    pushLayoutUndo(); state.shell.thumbPos = b.dataset.val; saveState(); syncShellChrome(); playSfx('snap');
+  }));
+  document.getElementById('rngThumbY').addEventListener('input', (e) => {
+    state.shell.thumbY = Number(e.target.value); syncShellChrome(); saveState();
+  });
+  document.querySelectorAll('#segShowMast .seg-btn').forEach(b => b.addEventListener('click', () => {
+    pushLayoutUndo(); state.shell.showMast = b.dataset.val === '1'; saveState(); syncShellChrome(); renderBoard(false); playSfx('tap');
+  }));
+  document.querySelectorAll('#segShowStrip .seg-btn').forEach(b => b.addEventListener('click', () => {
+    pushLayoutUndo(); state.shell.showStrip = b.dataset.val === '1'; saveState(); syncShellChrome(); renderBoard(false); playSfx('tap');
+  }));
+  document.querySelectorAll('#segShowPStrip .seg-btn').forEach(b => b.addEventListener('click', () => {
+    pushLayoutUndo(); state.shell.showPStrip = b.dataset.val === '1'; saveState(); syncShellChrome(); renderBoard(false); playSfx('tap');
+  }));
+  document.querySelectorAll('#segDockSize .seg-btn').forEach(b => b.addEventListener('click', () => {
+    pushLayoutUndo(); state.shell.compactDock = b.dataset.val === '1'; saveState(); syncShellChrome(); renderBoard(false); playSfx('tap');
+  }));
+
+  const inpCustomTitle = document.getElementById('inpCustomTitle');
+  const selRssTarget = document.getElementById('selRssTarget');
+  const inpRssUrl = document.getElementById('inpRssUrl');
+  function collectArticleNodes(currentBoardOnly = true) {
+    const out = [];
+    const seen = new Set();
+    const visit = (n, depthLabel, plateIdx) => {
+      if (!n) return;
+      if (n.dir) { visit(n.a, depthLabel, plateIdx); visit(n.b, depthLabel, plateIdx); return; }
+      if (n.type === 'article' && !seen.has(n.id)) {
+        seen.add(n.id);
+        out.push({ node: n, depthLabel, plateIdx });
+      }
+    };
+    if (currentBoardOnly) {
+      const cnt = Math.max(1, getBoardDensity() - 1);
+      for (let i = 0; i < cnt; i++) visit(getPlateTree(state.depth, i), `第${state.depth}面`, i);
+    } else {
+      Object.keys(state.layouts).forEach(k => visit(state.layouts[k], k, 0));
+    }
+    return out;
+  }
+  function getSelectedRssTargetNode() {
+    if (!selRssTarget) return null;
+    const val = selRssTarget.value;
+    if (!val || val === '__ALL__') return null;
+    const found = collectArticleNodes(true).find(x => x.node.id === val) || collectArticleNodes(false).find(x => x.node.id === val);
+    return found ? found.node : null;
+  }
+  function syncRssTargetSelect() {
+    if (!selRssTarget) return;
+    const prevVal = selRssTarget.value;
+    const list = collectArticleNodes(true);
+    let html = '';
+    list.forEach((item, idx) => {
+      const c = item.node.config || {};
+      const tag = (c.kicker || c.headline || '未設定').replace(/\s+/g, ' ').slice(0, 18);
+      const hasUrl = c.rssUrl || c.link ? ' [URL済]' : '';
+      html += `<option value="${escapeAttr(item.node.id)}">記事枠 #${idx + 1}（${escapeHtml(tag)}）${hasUrl}</option>`;
+    });
+    html += `<option value="__ALL__">全記事枠へ一括適用（旧動作）</option>`;
+    selRssTarget.innerHTML = html;
+    if (prevVal && Array.from(selRssTarget.options).some(o => o.value === prevVal)) {
+      selRssTarget.value = prevVal;
+    } else if (state.selectedLeafId && list.some(x => x.node.id === state.selectedLeafId)) {
+      selRssTarget.value = state.selectedLeafId;
+    } else if (list.length) {
+      selRssTarget.value = list[0].node.id;
+    } else {
+      selRssTarget.value = '__ALL__';
+    }
+    if (inpRssUrl) {
+      const tn = getSelectedRssTargetNode();
+      inpRssUrl.value = tn ? ((tn.config && (tn.config.rssUrl || tn.config.link)) || '') : (state.shell.rssUrl || '');
+    }
+  }
+  if (selRssTarget) {
+    selRssTarget.addEventListener('change', () => {
+      if (!inpRssUrl) return;
+      const tn = getSelectedRssTargetNode();
+      inpRssUrl.value = tn ? ((tn.config && (tn.config.rssUrl || tn.config.link)) || '') : (state.shell.rssUrl || '');
+    });
+  }
+  if (inpCustomTitle) {
+    inpCustomTitle.addEventListener('input', (e) => {
+      state.shell.customTitle = e.target.value;
+      saveState(); syncVisualTheme();
+    });
+  }
+  if (inpRssUrl) {
+    inpRssUrl.addEventListener('input', (e) => {
+      const tn = getSelectedRssTargetNode();
+      if (tn) {
+        if (!tn.config) tn.config = {};
+        const raw = (e.target.value || '').trim();
+        const norm = raw ? normalizeWebUrl(raw) : '';
+        tn.config.rssUrl = norm;
+        tn.config.link = norm;
+      } else {
+        state.shell.rssUrl = e.target.value;
+      }
+      saveState();
+    });
+  }
+
+  async function syncLiveLocalWeather(useGeo = false, silent = false) {
+    const lbl = document.getElementById('valLiveSync');
+    if (lbl && !silent) lbl.textContent = '取得中…';
+    let lat = 36.6959, lon = 137.2137, cityLabel = 'TOYAMA';
+    if (useGeo && navigator.geolocation) {
+      try {
+        const pos = await new Promise((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, { timeout: 4500 }));
+        lat = pos.coords.latitude; lon = pos.coords.longitude;
+        cityLabel = `${lat.toFixed(2)}N · ${lon.toFixed(2)}E`;
+      } catch (_) {}
+    }
+    try {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,surface_pressure,wind_speed_10m,weather_code&hourly=surface_pressure&past_days=1&forecast_days=1&timezone=auto`;
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+      const cur = data.current || {};
+      const temp = cur.temperature_2m !== undefined ? Math.round(cur.temperature_2m) : 9;
+      const hpa = cur.surface_pressure !== undefined ? Number(cur.surface_pressure).toFixed(1) : '1018.4';
+      const wind = cur.wind_speed_10m !== undefined ? Number(cur.wind_speed_10m).toFixed(1) : '2.1';
+      let series24h = null;
+      if (data.hourly && Array.isArray(data.hourly.surface_pressure) && Array.isArray(data.hourly.time)) {
+        const nowIso = (cur.time || new Date().toISOString().slice(0, 13));
+        let endIdx = data.hourly.time.findIndex(t => t >= nowIso);
+        if (endIdx < 23) endIdx = Math.min(data.hourly.surface_pressure.length - 1, 24);
+        const startIdx = Math.max(0, endIdx - 23);
+        const slice = data.hourly.surface_pressure.slice(startIdx, endIdx + 1).map(Number).filter(v => !Number.isNaN(v));
+        if (slice.length >= 6) {
+          slice[slice.length - 1] = Number(hpa);
+          series24h = slice;
+        }
+      }
+      const note = `実測24h · 風速 ${wind}m/s · ${hpa} hPa（Open-Meteo）`;
+      state.liveWeather = { city: cityLabel, lat, lon, temp, hpa, wind, note, series24h, updatedAt: Date.now(), offline: false };
+      FOLIO_DISPATCHES.forEach(fd => { fd.city = cityLabel; fd.temp = temp; fd.hpa = hpa; fd.note = note; });
+      const visit = (n) => {
+        if (!n) return;
+        if (n.dir) { visit(n.a); visit(n.b); return; }
+        if (n.type === 'weather') { n.config.city = cityLabel; n.config.temp = temp; n.config.hpa = hpa; n.config.note = note; }
+      };
+      Object.keys(state.layouts).forEach(k => visit(state.layouts[k]));
+      saveState(); renderBoard(false);
+      if (lbl) lbl.textContent = `実測 ${temp}°C · ${hpa}hPa`;
+      if (!silent) showToast(`現在地の24時間気圧・気象（${temp}°C / ${hpa}hPa）を全階層へ反映しました`);
+    } catch (err) {
+      if (state.liveWeather && state.liveWeather.updatedAt) {
+        state.liveWeather.offline = true;
+        saveState();
+        renderBoard(false);
+        const cd = new Date(state.liveWeather.updatedAt);
+        const hhmm = `${String(cd.getHours()).padStart(2, '0')}:${String(cd.getMinutes()).padStart(2, '0')}`;
+        if (lbl) lbl.textContent = `CACHED ${hhmm}`;
+        if (!silent) showToast(`オフラインのためキャッシュ (${hhmm}) を表示中です`);
+      } else {
+        if (lbl && !silent) lbl.textContent = 'オフライン';
+        if (!silent) showToast('気象取得に失敗しました（オフラインまたは接続制限）');
+      }
+    }
+  }
+
+  function parseRssXmlText(xmlText) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(xmlText, 'text/xml');
+    const feedTitle = (doc.querySelector('channel > title, feed > title')?.textContent || 'EXTERNAL WIRE').trim();
+    let nodes = Array.from(doc.querySelectorAll('item'));
+    const isAtom = nodes.length === 0;
+    if (isAtom) nodes = Array.from(doc.querySelectorAll('entry'));
+    const stripHtml = (s) => (s || '').replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const items = nodes.slice(0, 8).map(el => {
+      const title = stripHtml(el.querySelector('title')?.textContent || '').slice(0, 80);
+      const rawDesc = el.querySelector('description, summary, content')?.textContent || '';
+      const desc = stripHtml(rawDesc).slice(0, 240);
+      let link = '';
+      if (isAtom) {
+        const lEl = el.querySelector('link[href]');
+        link = lEl ? (lEl.getAttribute('href') || '').trim() : (el.querySelector('link')?.textContent || '').trim();
+      } else {
+        link = (el.querySelector('link')?.textContent || '').trim();
+      }
+      return { title, desc, link: normalizeWebUrl(link) };
+    }).filter(it => it.title);
+    if (!items.length) return null;
+    return { feedTitle, items };
+  }
+
+  function parseHtmlFallback(htmlText, pageUrl) {
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(htmlText, 'text/html');
+      const alt = doc.querySelector('link[rel~="alternate"][type*="rss" i][href], link[rel~="alternate"][type*="atom" i][href], link[rel~="alternate"][type*="xml" i][href]');
+      if (alt) {
+        const href = (alt.getAttribute('href') || '').trim();
+        if (href) {
+          try { return { discoveredFeedUrl: new URL(href, pageUrl).href }; } catch (_) {}
+        }
+      }
+      const ogTitle = doc.querySelector('meta[property="og:title"]')?.getAttribute('content') || '';
+      const rawTitle = (ogTitle || doc.querySelector('title')?.textContent || '').replace(/\s+/g, ' ').trim();
+      const ogDesc = doc.querySelector('meta[property="og:description"]')?.getAttribute('content')
+        || doc.querySelector('meta[name="description"]')?.getAttribute('content') || '';
+      const desc = ogDesc.replace(/\s+/g, ' ').trim().slice(0, 240);
+      let host = 'WEB DISPATCH';
+      try { host = new URL(pageUrl).hostname.replace(/^www\./, '').toUpperCase(); } catch (_) {}
+      if (rawTitle) {
+        return { feedTitle: host, items: [{ title: rawTitle.slice(0, 80), desc: desc || pageUrl, link: pageUrl }] };
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  const _nativeFetchPending = new Map();
+  let _nativeFetchSeq = 1;
+  window.__meridianNativeFetchDone = (reqId, text) => {
+    const entry = _nativeFetchPending.get(reqId);
+    if (!entry) return;
+    _nativeFetchPending.delete(reqId);
+    clearTimeout(entry.timer);
+    entry.resolve(typeof text === 'string' ? text : '');
+  };
+  function nativeFetchTextAsync(url) {
+    return new Promise((resolve) => {
+      if (!HAS_ANDROID_BRIDGE) { resolve(''); return; }
+      if (typeof window.AndroidBridge.fetchUrlTextAsync === 'function') {
+        const reqId = `nf_${Date.now()}_${_nativeFetchSeq++}`;
+        const timer = setTimeout(() => {
+          _nativeFetchPending.delete(reqId);
+          resolve('');
+        }, 9000);
+        _nativeFetchPending.set(reqId, { resolve, timer });
+        try {
+          window.AndroidBridge.fetchUrlTextAsync(reqId, url);
+        } catch (_) {
+          _nativeFetchPending.delete(reqId);
+          clearTimeout(timer);
+          resolve('');
+        }
+        return;
+      }
+      if (typeof window.AndroidBridge.fetchUrlText === 'function') {
+        try { resolve(window.AndroidBridge.fetchUrlText(url) || ''); } catch (_) { resolve(''); }
+        return;
+      }
+      resolve('');
+    });
+  }
+
+  async function fetchRawTextMulti(url) {
+    if (HAS_ANDROID_BRIDGE) {
+      try {
+        const txt = await nativeFetchTextAsync(url);
+        if (txt && txt.length > 30) return txt;
+      } catch (_) {}
+    }
+    for (const target of [`https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`, url]) {
+      try {
+        const r = await fetch(target);
+        if (r.ok) {
+          const txt = await r.text();
+          if (txt && txt.length > 30) return txt;
+        }
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  async function fetchRssFeedMulti(url, allowDiscover = true) {
+    const rawText = await fetchRawTextMulti(url);
+    if (rawText) {
+      const parsed = parseRssXmlText(rawText);
+      if (parsed) return parsed;
+      const htmlRes = parseHtmlFallback(rawText, url);
+      if (htmlRes && htmlRes.discoveredFeedUrl && allowDiscover && htmlRes.discoveredFeedUrl !== url) {
+        try {
+          const sub = await fetchRssFeedMulti(htmlRes.discoveredFeedUrl, false);
+          if (sub) return sub;
+        } catch (_) {}
+      }
+      if (htmlRes && htmlRes.items) return htmlRes;
+    }
+    try {
+      const resp = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`);
+      if (resp.ok) {
+        const data = await resp.json();
+        const rawItems = (data.items || []).slice(0, 8);
+        if (rawItems.length) {
+          return {
+            feedTitle: (data.feed?.title || 'EXTERNAL WIRE').trim(),
+            items: rawItems.map(it => ({
+              title: (it.title || '').slice(0, 80),
+              desc: (it.description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240),
+              link: normalizeWebUrl(it.link || '')
+            }))
+          };
+        }
+      }
+    } catch (_) {}
+    throw new Error('All RSS/site fetch paths failed');
+  }
+
+  async function syncRssFeed(silent = false, targetNode = null) {
+    const rawUrl = (targetNode && targetNode.config && targetNode.config.rssUrl) ? targetNode.config.rssUrl : (state.shell.rssUrl || '');
+    const url = normalizeWebUrl(rawUrl);
+    if (!url) { if (!silent) showToast('購読するサイトの RSS URL を入力してください'); return false; }
+    const lbl = document.getElementById('valLiveSync');
+    if (lbl && !silent) lbl.textContent = '購読取得中…';
+    try {
+      const parsed = await fetchRssFeedMulti(url);
+      const rssItems = parsed.items;
+      const first = rssItems[0];
+      const title = first.title;
+      const desc = first.desc;
+      let rawSiteName = (parsed.feedTitle || '').trim();
+      if (!rawSiteName || rawSiteName === 'EXTERNAL WIRE') {
+        try { rawSiteName = new URL(url).hostname.replace(/^www\./, ''); } catch (_) { rawSiteName = 'SITE'; }
+      }
+      const cleanSiteName = rawSiteName.slice(0, 32);
+      const applyToNode = (n) => {
+        if (!n.config) n.config = {};
+        n.config.kicker = cleanSiteName;
+        n.config.headline = title;
+        n.config.headlineJp = cleanSiteName;
+        n.config.body = desc || n.config.body || '';
+        n.config.link = first.link || url;
+        n.config.rssUrl = url;
+        n.config.rssItems = rssItems;
+        n.config.rssIdx = 0;
+      };
+      if (targetNode) {
+        applyToNode(targetNode);
+      } else {
+        FOLIO_DISPATCHES[0].kicker = cleanSiteName;
+        FOLIO_DISPATCHES[0].headline = title;
+        FOLIO_DISPATCHES[0].headlineJp = cleanSiteName;
+        if (desc) FOLIO_DISPATCHES[0].body = desc;
+        const visit = (n) => {
+          if (!n) return;
+          if (n.dir) { visit(n.a); visit(n.b); return; }
+          if (n.type === 'article') applyToNode(n);
+        };
+        Object.keys(state.layouts).forEach(k => visit(state.layouts[k]));
+        // Also ensure current board plates are populated if not yet materialized
+        for (let i = 0; i < Math.max(1, getBoardDensity() - 1); i++) {
+          visit(getPlateTree(state.depth, i));
+        }
+      }
+      state.rssUpdatedAt = Date.now();
+      saveState(); renderBoard(false);
+      if (!silent && !targetNode) closeAllSheets();
+      if (lbl) lbl.textContent = '購読同期済';
+      if (!silent) showToast(`購読見出し「${title.slice(0, 20)}…」を取り込みました`);
+      return true;
+    } catch (_) {
+      if (lbl && !silent) lbl.textContent = '取得失敗';
+      if (!silent) showToast('RSS取得に失敗しました（URLまたは通信環境を確認してください）');
+      return false;
+    }
+  }
+
+  document.getElementById('btnFetchLocalWx').addEventListener('click', () => syncLiveLocalWeather(true));
+  document.getElementById('btnFetchRss').addEventListener('click', async () => {
+    const tn = getSelectedRssTargetNode();
+    if (tn) {
+      if (!tn.config) tn.config = {};
+      if (inpRssUrl && inpRssUrl.value.trim()) {
+        const norm = normalizeWebUrl(inpRssUrl.value);
+        tn.config.rssUrl = norm;
+        tn.config.link = norm;
+      }
+      const ok = await syncRssFeed(false, tn);
+      if (ok) syncRssTargetSelect();
+    } else {
+      const ok = await syncRssFeed(false, null);
+      if (ok) syncRssTargetSelect();
+    }
+  });
+
+  if (thumbIndexEl) {
+    let riffleActive = false, draggingPos = false;
+    const pickTabAtY = (clientY) => {
+      const tabs = Array.from(thumbIndexEl.querySelectorAll('.thumb-tab'));
+      for (const tb of tabs) {
+        const r = tb.getBoundingClientRect();
+        if (clientY >= r.top && clientY <= r.bottom) {
+          const d = Number(tb.dataset.depth);
+          if (d !== state.depth && !state.isAnimating) { diveToDepth(d, tb); }
+          break;
+        }
+      }
+    };
+    thumbIndexEl.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (state.isEditMode) {
+        draggingPos = true; pushLayoutUndo(); thumbIndexEl.setPointerCapture(e.pointerId);
+        return;
+      }
+      riffleActive = true; pickTabAtY(e.clientY);
+    });
+    thumbIndexEl.addEventListener('pointermove', (e) => {
+      if (draggingPos) {
+        e.stopPropagation();
+        const r = boardWrap.getBoundingClientRect();
+        const pct = Math.max(18, Math.min(82, Math.round(((e.clientY - r.top) / Math.max(1, r.height)) * 100)));
+        state.shell.thumbY = pct; syncShellChrome();
+        return;
+      }
+      if (riffleActive) { e.stopPropagation(); pickTabAtY(e.clientY); }
+    });
+    const endRiffle = () => {
+      if (draggingPos) { draggingPos = false; saveState(); showToast('小口インデックスを移動しました', true); }
+      riffleActive = false;
+    };
+    thumbIndexEl.addEventListener('pointerup', endRiffle);
+    thumbIndexEl.addEventListener('pointercancel', endRiffle);
+  }
+
+  const origUpdateHeader = updateHeaderUi;
+  updateHeaderUi = function() { origUpdateHeader(); syncThumbIndex(); };
+
+  // Also push undo when inspector changes module type or rules
+  ['segModType1', 'segModType2', 'segModType3', 'segLeafRules'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('pointerdown', () => pushLayoutUndo(), true);
+  });
+
+  loadState();
+  syncVisualTheme();
+  syncShellChrome();
+  syncUndoUi();
+  if (HAS_ANDROID_BRIDGE) {
+    syncAndroidStatusOnly();
+    syncAndroidMediaAndCalendar();
+  }
+  renderBoard(true);
+  updateLiveClocks();
+  requestAnimationFrame(() => renderBackingSubstrate());
+  setInterval(updateLiveClocks, 1000);
+  if (HAS_ANDROID_BRIDGE) {
+    // Defer 149-app PackageManager scan until after first paint for snappy launch
+    setTimeout(() => syncAndroidInstalledApps(false), 180);
+    setInterval(() => {
+      if (!document.hidden) { syncAndroidStatusOnly(); syncAndroidMediaAndCalendar(); }
+    }, 30000);
+    const bHome = document.getElementById('btnAndroidHome');
+    if (bHome) bHome.addEventListener('click', () => window.AndroidBridge.openHomeSettings());
+    const bNotif = document.getElementById('btnAndroidNotif');
+    if (bNotif) bNotif.addEventListener('click', () => window.AndroidBridge.openNotificationSettings());
+    const bIcon = document.getElementById('btnAndroidIconMode');
+    if (bIcon) bIcon.addEventListener('click', () => {
+      state.nativeIcons = (state.nativeIcons === false);
+      saveState();
+      syncAndroidStatusOnly();
+      renderBoard(false);
+      playSfx('tap');
+      showToast(state.nativeIcons ? 'シェルフを銅版画アイコンにしました' : 'シェルフを活字グリフにしました');
+    });
+  }
+
+  let resizeTimer = null;
+  let lastViewportW = window.innerWidth;
+  let lastViewportH = window.innerHeight;
+  window.addEventListener('resize', () => {
+    const ae = document.activeElement;
+    const isTyping = !!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable));
+    const curW = window.innerWidth;
+    const curH = window.innerHeight;
+    // Ignore soft-keyboard vertical resize while typing (prevents TELEGRAM keyboard collapse)
+    if (isTyping && Math.abs(curW - lastViewportW) < 4) return;
+    if (Math.abs(curW - lastViewportW) < 4 && Math.abs(curH - lastViewportH) < 48) return;
+    lastViewportW = curW;
+    lastViewportH = curH;
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { renderBackingSubstrate(); renderBoard(false); }, 140);
+  });
+
+  // =========================================================
+  // v20: PLATE LEDGER & FOLIO TREE WIRING
+  // =========================================================
+  const ebLedgerBtn = document.getElementById('ebLedger');
+  if (ebLedgerBtn) ebLedgerBtn.addEventListener('click', openLedgerSheet);
+  document.getElementById('ebFolios')?.addEventListener('click', () => {
+    openIndexSheet();
+    document.querySelector('[data-idx-tab="tree"]')?.click();
+  });
+  document.getElementById('btnFolioSelAll')?.addEventListener('click', () => {
+    document.querySelectorAll('#dirList .folio-card-chk').forEach(chk => {
+      if (!chk.checked) { chk.checked = true; chk.dispatchEvent(new Event('change')); }
+    });
+  });
+  document.getElementById('btnFolioSelClear')?.addEventListener('click', () => {
+    selectedFolioKeys.clear();
+    document.querySelectorAll('#dirList .folio-card-chk').forEach(chk => { chk.checked = false; });
+    document.querySelectorAll('#dirList .folio-card.is-selected').forEach(c => c.classList.remove('is-selected'));
+    updateFolioBulkBar();
+    playSfx('tap');
+  });
+  document.getElementById('btnFolioBulkDel')?.addEventListener('click', bulkDeleteSelectedFolios);
+  document.getElementById('btnAddNewFolio')?.addEventListener('click', () => {
+    const active = getActiveRootFolios();
+    const nextNum = (active.length ? active[active.length - 1] : 0) + 1;
+    state.deletedFolios = (state.deletedFolios || []).filter(n => n !== nextNum);
+    if (!state.extraFolios.includes(nextNum)) state.extraFolios.push(nextNum);
+    saveState();
+    renderFolioTree();
+    playSfx('musica', 3);
+    showToast(`FOLIO ${String(nextNum).padStart(2, '0')} を追加しました`);
+  });
+  const closeLedgerBtn = document.getElementById('closeLedger');
+  if (closeLedgerBtn) closeLedgerBtn.addEventListener('click', closeAllSheets);
+  document.querySelectorAll('#ledgerAddGrid .ledger-add-btn').forEach(btn => {
+    btn.addEventListener('click', () => addModuleToCurrentBoard(btn.dataset.addType));
+  });
+  const btnAddChildPortal = document.getElementById('btnAddChildPortal');
+  if (btnAddChildPortal) {
+    btnAddChildPortal.addEventListener('click', () => {
+      addModuleToCurrentBoard('portal');
+    });
+  }
+
+
+  // =========================================================
+  // v21: MY-APP DIRECTORY EDITOR, JSON BACKUP/RESTORE & AUTO-SYNC
+  // =========================================================
+  let editingAppId = null;
+  function syncAppToShelves(appObj, removedId = null) {
+    const visit = (n) => {
+      if (!n) return;
+      if (n.dir) { visit(n.a); visit(n.b); return; }
+      if (n.type === 'shelf' && n.config && Array.isArray(n.config.items)) {
+        if (removedId) {
+          n.config.items = n.config.items.filter(it => it.id !== removedId);
+        } else if (appObj) {
+          n.config.items.forEach(it => {
+            if (it.id === appObj.id) { it.glyph = appObj.glyph; it.name = appObj.name; it.cat = appObj.cat; it.url = appObj.url; }
+          });
+        }
+      }
+    };
+    Object.keys(state.layouts).forEach(k => visit(state.layouts[k]));
+  }
+
+  function openAppEditor(appId = null) {
+    editingAppId = appId;
+    const panel = document.getElementById('appEditorPanel');
+    const title = document.getElementById('appEditorTitle');
+    const delBtn = document.getElementById('btnDeleteAppItem');
+    const existing = appId ? APP_CATALOG.find(a => a.id === appId) : null;
+    document.getElementById('aeGlyph').value = existing ? existing.glyph : '★';
+    document.getElementById('aeName').value = existing ? existing.name : '';
+    document.getElementById('aeCat').value = existing ? (existing.cat || '') : 'Web';
+    document.getElementById('aeUrl').value = existing ? (existing.url || '') : 'https://';
+    if (title) title.textContent = existing ? `「${existing.name}」の編集` : '新規マイアプリを追加';
+    if (delBtn) delBtn.style.display = existing ? '' : 'none';
+    if (panel) panel.classList.add('is-open');
+  }
+
+  const btnToggleAppAdd = document.getElementById('btnToggleAppAdd');
+  if (btnToggleAppAdd) btnToggleAppAdd.addEventListener('click', () => openAppEditor(null));
+  const btnCloseAppEditor = document.getElementById('btnCloseAppEditor');
+  if (btnCloseAppEditor) btnCloseAppEditor.addEventListener('click', () => {
+    const p = document.getElementById('appEditorPanel');
+    if (p) p.classList.remove('is-open');
+  });
+  const btnSaveAppItem = document.getElementById('btnSaveAppItem');
+  if (btnSaveAppItem) btnSaveAppItem.addEventListener('click', () => {
+    const glyph = (document.getElementById('aeGlyph').value || 'A').trim().slice(0, 2);
+    const name = (document.getElementById('aeName').value || '').trim();
+    const cat = (document.getElementById('aeCat').value || 'Web').trim();
+    const url = normalizeWebUrl(document.getElementById('aeUrl').value || '');
+    if (!name) { showToast('アプリ名を入力してください'); return; }
+    if (editingAppId) {
+      const target = APP_CATALOG.find(a => a.id === editingAppId);
+      if (target) {
+        target.glyph = glyph; target.name = name; target.cat = cat; target.url = url;
+        syncAppToShelves(target);
+      }
+    } else {
+      const newApp = { id: 'app_' + Date.now().toString(36), glyph, name, cat, url };
+      APP_CATALOG.unshift(newApp);
+    }
+    saveState(); renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+    renderBoard(false);
+    document.getElementById('appEditorPanel')?.classList.remove('is-open');
+    showToast(`「${name}」を保存しました`);
+  });
+  const btnDeleteAppItem = document.getElementById('btnDeleteAppItem');
+  if (btnDeleteAppItem) btnDeleteAppItem.addEventListener('click', () => {
+    if (!editingAppId) return;
+    APP_CATALOG = APP_CATALOG.filter(a => a.id !== editingAppId);
+    syncAppToShelves(null, editingAppId);
+    saveState(); renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+    renderBoard(false);
+    document.getElementById('appEditorPanel')?.classList.remove('is-open');
+    showToast('目録から削除しました');
+  });
+  const btnResetApps = document.getElementById('btnResetApps');
+  if (btnResetApps) btnResetApps.addEventListener('click', () => {
+    APP_CATALOG = DEFAULT_APP_CATALOG.map(a => ({ ...a }));
+    saveState(); renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+    showToast('アプリ目録を標準へ戻しました');
+  });
+
+  const btnIdxFocusToggle = document.getElementById('btnToggleIndexFocus');
+  if (btnIdxFocusToggle) btnIdxFocusToggle.addEventListener('click', () => {
+    state.indexAutoFocus = !state.indexAutoFocus;
+    saveState(); syncVisualTheme(); playSfx('snap');
+    showToast(`§ INDEX 自動キーボードを ${state.indexAutoFocus ? 'ON' : 'OFF'} にしました`);
+  });
+  const btnHomeResetToggle = document.getElementById('btnToggleHomeReset');
+  if (btnHomeResetToggle) btnHomeResetToggle.addEventListener('click', () => {
+    state.homeResetToFirst = !(state.homeResetToFirst !== false);
+    saveState(); syncVisualTheme(); playSfx('snap');
+    showToast(state.homeResetToFirst ? 'ホーム押下時に第1面へ戻る設定にしました' : 'ホーム押下時に現在の面を維持する設定にしました');
+  });
+
+  // JSON Backup & Restore (v31: Full round-trip + Pre-write schema validation)
+  const btnBackupJson = document.getElementById('btnBackupJson');
+  if (btnBackupJson) btnBackupJson.addEventListener('click', () => {
+    const payload = {
+      app: 'THE_MERIDIAN_GAZETTE',
+      version: 'v32',
+      exportedAt: new Date().toISOString(),
+      data: {
+        depth: state.depth, density: state.density, boardDensities: state.boardDensities, boardCoreModes: state.boardCoreModes, boardCoreRatios: state.boardCoreRatios, editionPresets: state.editionPresets,
+        recentApps: state.recentApps || [], indexAutoFocus: Boolean(state.indexAutoFocus), homeResetToFirst: state.homeResetToFirst !== false,
+        mech: state.mech, rollSteps: state.rollSteps, waveMs: state.waveMs,
+        edition: state.edition, font: state.font, substrate: state.substrate,
+        tileOpacity: state.tileOpacity, bleed: state.bleed, sfx: state.sfx,
+        shell: state.shell, layouts: state.layouts, apps: APP_CATALOG, liveWeather: state.liveWeather || null
+      }
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    a.href = url; a.download = `meridian-gazette-backup-${stamp}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1200);
+    showToast('紙面・アプリ設定のJSONバックアップを保存しました');
+  });
+
+  const btnRestoreJson = document.getElementById('btnRestoreJson');
+  const inpRestoreJson = document.getElementById('inpRestoreJson');
+  if (btnRestoreJson && inpRestoreJson) {
+    btnRestoreJson.addEventListener('click', () => inpRestoreJson.click());
+    inpRestoreJson.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const r = new FileReader();
+      r.onload = () => {
+        try {
+          const parsed = JSON.parse(r.result);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('JSONルートがオブジェクトではありません');
+          }
+          if (parsed.app && parsed.app !== 'THE_MERIDIAN_GAZETTE') {
+            throw new Error('別アプリのJSONファイルです');
+          }
+          const d = (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) ? parsed.data : parsed;
+          if (!d.layouts || typeof d.layouts !== 'object' || Array.isArray(d.layouts)) {
+            throw new Error('紙面レイアウト(layouts)が見つかりません');
+          }
+          const layoutVals = Object.values(d.layouts);
+          for (const lv of layoutVals) {
+            if (!lv || typeof lv !== 'object' || Array.isArray(lv)) {
+              throw new Error('layouts 内に破損した区画データがあります');
+            }
+          }
+          if (d.apps !== undefined && (!Array.isArray(d.apps) || d.apps.some(a => !a || typeof a !== 'object'))) {
+            throw new Error('アプリ一覧(apps)の形式が不正です');
+          }
+          // Pre-validation passed: safe to apply without risking partial corruption
+          if (typeof d.depth === 'number' && Number.isFinite(d.depth)) state.depth = Math.max(0, Math.floor(d.depth));
+          if (typeof d.density === 'number' && Number.isFinite(d.density)) state.density = Math.max(2, Math.min(6, Math.floor(d.density)));
+          if (d.boardDensities && typeof d.boardDensities === 'object' && !Array.isArray(d.boardDensities)) state.boardDensities = d.boardDensities;
+          if (d.boardCoreModes && typeof d.boardCoreModes === 'object' && !Array.isArray(d.boardCoreModes)) state.boardCoreModes = d.boardCoreModes;
+          if (d.boardCoreRatios && typeof d.boardCoreRatios === 'object' && !Array.isArray(d.boardCoreRatios)) state.boardCoreRatios = d.boardCoreRatios;
+          if (Array.isArray(d.editionPresets)) state.editionPresets = d.editionPresets.slice(0, 12);
+          if (Array.isArray(d.recentApps)) state.recentApps = d.recentApps.filter(x => x && typeof x === 'object').slice(0, 6);
+          if (typeof d.indexAutoFocus === 'boolean') state.indexAutoFocus = d.indexAutoFocus;
+          if (typeof d.homeResetToFirst === 'boolean') state.homeResetToFirst = d.homeResetToFirst;
+          if (typeof d.mech === 'string') state.mech = d.mech;
+          if (typeof d.rollSteps === 'number' && Number.isFinite(d.rollSteps)) state.rollSteps = d.rollSteps;
+          if (typeof d.waveMs === 'number' && Number.isFinite(d.waveMs)) state.waveMs = d.waveMs;
+          if (d.edition && EDITION_META[d.edition]) state.edition = d.edition;
+          if (typeof d.font === 'string') state.font = d.font;
+          if (typeof d.substrate === 'string') state.substrate = d.substrate;
+          if (typeof d.tileOpacity === 'number' && Number.isFinite(d.tileOpacity)) state.tileOpacity = d.tileOpacity;
+          if (typeof d.bleed === 'number' && Number.isFinite(d.bleed)) state.bleed = d.bleed;
+          if (typeof d.sfx === 'boolean') state.sfx = d.sfx;
+          if (d.shell && typeof d.shell === 'object' && !Array.isArray(d.shell)) state.shell = { ...state.shell, ...d.shell };
+          state.layouts = d.layouts;
+          if (Array.isArray(d.apps) && d.apps.length) APP_CATALOG = d.apps.map(a => ({ ...a }));
+          if (d.liveWeather && typeof d.liveWeather === 'object') state.liveWeather = d.liveWeather;
+          state.boardStack = [];
+          migrateShelfUrls();
+          saveState(); syncVisualTheme(); syncShellChrome(); renderBackingSubstrate(); renderBoard(false);
+          closeAllSheets();
+          showToast('JSONバックアップから紙面・設定を安全に復元しました');
+        } catch (err) {
+          showToast(`復元中止：${(err && err.message) ? err.message : 'JSON形式が不正です'}`);
+        }
+        inpRestoreJson.value = '';
+      };
+      r.readAsText(f);
+    });
+  }
+
+  evaluateAutoEdition(true);
+  setInterval(() => evaluateAutoEdition(true), 60000);
+
+  // Non-blocking startup auto-sync (20-min TTL) for Live Weather & saved RSS
+  setTimeout(() => {
+    const TTL = 20 * 60 * 1000;
+    const now = Date.now();
+    if (!state.liveWeather || !state.liveWeather.updatedAt || (now - state.liveWeather.updatedAt) > TTL) {
+      syncLiveLocalWeather(false, true);
+    }
+    if (!state.rssUpdatedAt || (now - state.rssUpdatedAt) > TTL) {
+      const perFrameNodes = collectArticleNodes(false).filter(x => x.node.config && x.node.config.rssUrl);
+      if (perFrameNodes.length) {
+        state.rssUpdatedAt = now;
+        (async () => {
+          const urlCache = new Map();
+          let changed = false;
+          for (const item of perFrameNodes) {
+            const u = normalizeWebUrl(item.node.config.rssUrl);
+            if (!u) continue;
+            try {
+              if (!urlCache.has(u)) urlCache.set(u, await fetchRssFeedMulti(u));
+              const parsed = urlCache.get(u);
+              if (parsed && parsed.items && parsed.items.length) {
+                const first = parsed.items[0];
+                let rawSite = (parsed.feedTitle || '').trim();
+                if (!rawSite || rawSite === 'EXTERNAL WIRE') {
+                  try { rawSite = new URL(u).hostname.replace(/^www\./, ''); } catch (_) { rawSite = 'SITE'; }
+                }
+                const cleanSite = rawSite.slice(0, 32);
+                item.node.config.kicker = cleanSite;
+                item.node.config.headline = first.title;
+                item.node.config.headlineJp = cleanSite;
+                if (first.desc) item.node.config.body = first.desc;
+                item.node.config.link = first.link || u;
+                item.node.config.rssItems = parsed.items;
+                item.node.config.rssIdx = 0;
+                changed = true;
+              }
+            } catch (_) {}
+          }
+          if (changed) { saveState(); renderBoard(false); }
+        })();
+      }
+    }
+  }, 600);
+
+
+  // =========================================================
+  // v23: TELEGRAPH UNIVERSAL WEB SEARCH & DIRECT URL LAUNCH
+  // =========================================================
+  function executeTelegraphLookup() {
+    const inp = document.getElementById('telegraphInput');
+    const q = (inp ? inp.value : '').trim();
+    if (!q) return;
+    const calcAns = safeEvalMath(q);
+    if (calcAns !== null) {
+      const ansStr = String(Number(calcAns.toFixed(6)));
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(ansStr).catch(() => {});
+      showToast(`計算結果 ${ansStr} をコピーしました`);
+      return;
+    }
+    if (/^https?:\/\//i.test(q) || (/^[a-z0-9-]+\.[a-z]{2,}/i.test(q) && !q.includes(' '))) {
+      const targetUrl = /^https?:\/\//i.test(q) ? q : 'https://' + q;
+      closeAllSheets();
+      launchNativeOrUrl(targetUrl, targetUrl, '');
+      return;
+    }
+    const ql = q.toLowerCase();
+    const matched = APP_CATALOG.filter(a => (a.name || '').toLowerCase().includes(ql) || (a.cat || '').toLowerCase().includes(ql) || (a.pkg || '').toLowerCase().includes(ql) || (a.url || '').toLowerCase().includes(ql));
+    if (matched.length === 1 && (matched[0].pkg || matched[0].url)) {
+      closeAllSheets(); playSfx('musica', 3);
+      recordRecentApp(matched[0]);
+      if (launchNativeOrUrl(matched[0].url, matched[0].name, matched[0].pkg)) return;
+    }
+    closeAllSheets();
+    launchNativeOrUrl(`https://www.google.com/search?q=${encodeURIComponent(q)}`, `「${q}」Web検索`, '');
+  }
+  const tInpEl = document.getElementById('telegraphInput');
+  if (tInpEl) tInpEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); executeTelegraphLookup(); } });
+  const tGoBtn = document.getElementById('btnTelegraphGo');
+  if (tGoBtn) tGoBtn.addEventListener('click', executeTelegraphLookup);
