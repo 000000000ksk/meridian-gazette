@@ -1,0 +1,362 @@
+package com.meridian.gazette
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.CalendarContract
+import androidx.core.content.ContextCompat
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.net.Uri
+import android.os.BatteryManager
+import android.provider.Settings
+import android.util.Base64
+import android.webkit.JavascriptInterface
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+class MeridianBridge(
+    private val context: Context,
+    private val onThemeBgChanged: ((Int) -> Unit)? = null,
+    private val onFetchComplete: ((String, String) -> Unit)? = null,
+    private val onRequestCalendarPermission: (() -> Unit)? = null
+) {
+
+    private val iconCache = ConcurrentHashMap<String, String>()
+    private val netExecutor = Executors.newCachedThreadPool()
+
+    fun shutdown() {
+        try { netExecutor.shutdownNow() } catch (_: Throwable) {}
+    }
+    private val bayer4 = arrayOf(
+        intArrayOf(0, 8, 2, 10),
+        intArrayOf(12, 4, 14, 6),
+        intArrayOf(3, 11, 1, 9),
+        intArrayOf(15, 7, 13, 5)
+    )
+
+    fun invalidatePackageIcon(packageName: String?) {
+        if (packageName.isNullOrBlank()) iconCache.clear()
+        else iconCache.remove(packageName)
+    }
+
+    @JavascriptInterface
+    fun isNativeLauncher(): Boolean = true
+
+    @JavascriptInterface
+    fun setThemeBackground(colorStr: String) {
+        try {
+            val parsed = Color.parseColor(colorStr.trim())
+            onThemeBgChanged?.invoke(parsed)
+        } catch (_: Throwable) {}
+    }
+
+    private fun fetchUrlInternal(urlStr: String): String {
+        val raw = urlStr.trim()
+        if (!raw.startsWith("http://") && !raw.startsWith("https://")) return ""
+        var conn: java.net.HttpURLConnection? = null
+        return try {
+            conn = (java.net.URL(raw).openConnection() as java.net.HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 5000
+                readTimeout = 6000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) MeridianGazette/34")
+                setRequestProperty("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, */*")
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val maxBytes = 512 * 1024
+                val baos = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                conn.inputStream.use { input ->
+                    while (total < maxBytes) {
+                        val n = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                        if (n <= 0) break
+                        baos.write(buf, 0, n)
+                        total += n
+                    }
+                }
+                baos.toString(Charsets.UTF_8.name())
+            } else {
+                ""
+            }
+        } catch (_: Throwable) {
+            ""
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
+        }
+    }
+
+    @JavascriptInterface
+    fun fetchUrlTextAsync(reqId: String, urlStr: String) {
+        netExecutor.execute {
+            val result = fetchUrlInternal(urlStr)
+            onFetchComplete?.invoke(reqId, result)
+        }
+    }
+
+    @JavascriptInterface
+    fun fetchUrlText(urlStr: String): String = fetchUrlInternal(urlStr)
+
+    @JavascriptInterface
+    fun getInstalledApps(): String {
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val selfPkg = context.packageName
+        val resolved = pm.queryIntentActivities(mainIntent, 0)
+        val seen = HashSet<String>()
+        val list = ArrayList<Triple<String, String, String>>()
+
+        for (ri in resolved) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg == selfPkg || !seen.add(pkg)) continue
+            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty()
+            if (label.isEmpty()) continue
+            val glyph = label.first().uppercaseChar().toString()
+            list.add(Triple(label, pkg, glyph))
+        }
+
+        list.sortBy { it.first.lowercase() }
+
+        val arr = JSONArray()
+        for ((label, pkg, glyph) in list) {
+            val item = JSONObject()
+            item.put("id", "pkg_" + pkg.replace(".", "_"))
+            item.put("name", label)
+            item.put("pkg", pkg)
+            item.put("glyph", glyph)
+            item.put("cat", "端末")
+            item.put("url", "android-app://$pkg")
+            arr.put(item)
+        }
+        return arr.toString()
+    }
+
+    @JavascriptInterface
+    fun getAppIconDataUrl(packageName: String): String {
+        if (packageName.isBlank()) return ""
+        iconCache[packageName]?.let { return it }
+        return try {
+            val drawable = context.packageManager.getApplicationIcon(packageName)
+            val size = 48
+            val src = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(src)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+
+            val lumBuf = DoubleArray(size * size)
+            val alphaBuf = IntArray(size * size)
+            for (y in 0 until size) {
+                for (x in 0 until size) {
+                    val px = src.getPixel(x, y)
+                    val idx = y * size + x
+                    alphaBuf[idx] = Color.alpha(px)
+                    val r = Color.red(px)
+                    val g = Color.green(px)
+                    val b = Color.blue(px)
+                    lumBuf[idx] = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+                }
+            }
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val ink = Color.argb(255, 24, 19, 12)
+            for (y in 0 until size) {
+                for (x in 0 until size) {
+                    val idx = y * size + x
+                    if (alphaBuf[idx] < 80) {
+                        out.setPixel(x, y, Color.TRANSPARENT)
+                        continue
+                    }
+                    val lum = lumBuf[idx]
+                    var maxDiff = 0.0
+                    var isOuterEdge = (x == 0 || y == 0 || x == size - 1 || y == size - 1)
+                    val nxArr = intArrayOf(x - 1, x + 1, x, x)
+                    val nyArr = intArrayOf(y, y, y - 1, y + 1)
+                    for (k in 0 until 4) {
+                        val nx = nxArr[k]
+                        val ny = nyArr[k]
+                        if (nx in 0 until size && ny in 0 until size) {
+                            val nIdx = ny * size + nx
+                            if (alphaBuf[nIdx] < 80) {
+                                isOuterEdge = true
+                            } else {
+                                val diff = kotlin.math.abs(lum - lumBuf[nIdx])
+                                if (diff > maxDiff) maxDiff = diff
+                            }
+                        }
+                    }
+                    val threshold = (bayer4[y and 3][x and 3] + 0.5) / 16.0
+                    // Richer midtone bias + copperplate contour etching for bright/white app icons
+                    val adjusted = (lum - 0.5) * 1.35 + 0.44
+                    val isInk = (adjusted < threshold) || (maxDiff > 0.16) || (isOuterEdge && lum > 0.70)
+                    out.setPixel(x, y, if (isInk) ink else Color.TRANSPARENT)
+                }
+            }
+            src.recycle()
+            val baos = ByteArrayOutputStream()
+            out.compress(Bitmap.CompressFormat.PNG, 100, baos)
+            out.recycle()
+            val dataUrl = "data:image/png;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+            iconCache[packageName] = dataUrl
+            dataUrl
+        } catch (_: Throwable) {
+            iconCache[packageName] = ""
+            ""
+        }
+    }
+
+    @JavascriptInterface
+    fun launchApp(packageName: String): Boolean {
+        return try {
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
+                ?: return false
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launchIntent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun openUrl(url: String): Boolean {
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun getBatteryJson(): String {
+        val obj = JSONObject()
+        try {
+            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            obj.put("level", pct)
+            obj.put("charging", charging)
+        } catch (_: Throwable) {
+            obj.put("level", -1)
+            obj.put("charging", false)
+        }
+        return obj.toString()
+    }
+
+    @JavascriptInterface
+    fun getUnreadBadgesJson(): String {
+        return MeridianNotificationService.getBadgesJson()
+    }
+
+    @JavascriptInterface
+    fun openHomeSettings() {
+        try {
+            val intent = Intent(Settings.ACTION_HOME_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+            val intent = Intent(Settings.ACTION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    @JavascriptInterface
+    fun openNotificationSettings() {
+        try {
+            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+            // Ignore on restricted ROMs
+        }
+    }
+
+    @JavascriptInterface
+    fun getMediaStateJson(): String = MeridianNotificationService.getMediaStateJson()
+
+    @JavascriptInterface
+    fun mediaPlayPause(): Boolean = MeridianNotificationService.mediaPlayPause()
+
+    @JavascriptInterface
+    fun mediaNext(): Boolean = MeridianNotificationService.mediaNext()
+
+    @JavascriptInterface
+    fun mediaPrev(): Boolean = MeridianNotificationService.mediaPrev()
+
+    @JavascriptInterface
+    fun mediaSeekTo(posMs: Long): Boolean = MeridianNotificationService.mediaSeekTo(posMs)
+
+    @JavascriptInterface
+    fun openMediaApp(): Boolean {
+        val pkg = MeridianNotificationService.getMediaPackage()
+        if (pkg.isBlank()) return false
+        return launchApp(pkg)
+    }
+
+    @JavascriptInterface
+    fun requestCalendarPermission() {
+        onRequestCalendarPermission?.invoke()
+    }
+
+    @JavascriptInterface
+    fun getNextCalendarEventJson(): String {
+        val obj = JSONObject()
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+        obj.put("granted", granted)
+        if (!granted) return obj.toString()
+        return try {
+            val now = System.currentTimeMillis()
+            val end = now + 14L * 24L * 3600L * 1000L
+            val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            ContentUris.appendId(builder, now)
+            ContentUris.appendId(builder, end)
+            val projection = arrayOf(
+                CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END,
+                CalendarContract.Instances.ALL_DAY,
+                CalendarContract.Instances.EVENT_LOCATION
+            )
+            context.contentResolver.query(
+                builder.build(),
+                projection,
+                "${CalendarContract.Instances.END} > ?",
+                arrayOf(now.toString()),
+                "${CalendarContract.Instances.BEGIN} ASC"
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    obj.put("title", c.getString(0) ?: "")
+                    obj.put("startMs", c.getLong(1))
+                    obj.put("endMs", c.getLong(2))
+                    obj.put("allDay", c.getInt(3) == 1)
+                    obj.put("location", c.getString(4) ?: "")
+                }
+            }
+            obj.toString()
+        } catch (_: Throwable) {
+            obj.toString()
+        }
+    }
+}
