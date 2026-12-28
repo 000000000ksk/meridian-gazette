@@ -25,6 +25,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -42,6 +43,9 @@ class MeridianBridge(
     }
     private val iconHatchDiskDir: File by lazy {
         File(context.cacheDir, "copper_icons_hatch_v3").apply { mkdirs() }
+    }
+    private val photosDiskDir: File by lazy {
+        File(context.filesDir, "meridian_photos").apply { mkdirs() }
     }
     private val netExecutor = Executors.newCachedThreadPool()
 
@@ -712,6 +716,83 @@ class MeridianBridge(
         } catch (_: Exception) {
             false
         }
+    }
+
+
+    // =========================================================
+    // v68: PERMANENT NATIVE PHOTO VAULT (filesDir/meridian_photos)
+    // Never cleared by WebView clearCache(true) or Photo Picker URI expiry
+    // =========================================================
+    private fun sanitizePhotoFileName(raw: String): String {
+        val clean = raw.substringBefore('?').substringBefore('#').substringAfterLast('/').trim()
+        val safe = clean.replace(Regex("[^a-zA-Z0-9._-]"), "")
+        if (safe.isEmpty() || safe.startsWith(".") || safe.contains("..")) return ""
+        return safe
+    }
+
+    fun getPhotoFile(fileName: String): File? {
+        val safe = sanitizePhotoFileName(fileName)
+        if (safe.isEmpty()) return null
+        val f = File(photosDiskDir, safe)
+        return if (f.isFile && f.length() > 0L) f else null
+    }
+
+    @JavascriptInterface
+    fun beginPhotoUpload(ext: String): String {
+        return try {
+            val safeExt = ext.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "jpg" }.take(8)
+            val id = "p_${System.currentTimeMillis()}_${(100000..999999).random()}.$safeExt"
+            val f = File(photosDiskDir, id)
+            if (f.exists()) f.delete()
+            f.createNewFile()
+            id
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    @JavascriptInterface
+    fun appendPhotoChunk(fileName: String, base64Chunk: String): Boolean {
+        val safe = sanitizePhotoFileName(fileName)
+        if (safe.isEmpty() || base64Chunk.isEmpty()) return false
+        return try {
+            val bytes = Base64.decode(base64Chunk, Base64.DEFAULT)
+            if (bytes.isEmpty()) return true
+            val f = File(photosDiskDir, safe)
+            FileOutputStream(f, true).use { fos ->
+                fos.write(bytes)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun finishPhotoUpload(fileName: String): String {
+        val safe = sanitizePhotoFileName(fileName)
+        if (safe.isEmpty()) return ""
+        return try {
+            val f = File(photosDiskDir, safe)
+            if (f.isFile && f.length() > 0L) {
+                "https://appassets.androidplatform.net/photos/$safe"
+            } else {
+                try { f.delete() } catch (_: Throwable) {}
+                ""
+            }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    @JavascriptInterface
+    fun abortPhotoUpload(fileName: String) {
+        val safe = sanitizePhotoFileName(fileName)
+        if (safe.isEmpty()) return
+        try {
+            val f = File(photosDiskDir, safe)
+            if (f.exists()) f.delete()
+        } catch (_: Throwable) {}
     }
 
 }

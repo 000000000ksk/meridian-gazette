@@ -1324,6 +1324,8 @@
           PhotoVault.resolveMedia(cfg.src, fallbackUrl, (m2) => {
             pImg.src = (m2 && m2.url) ? m2.url : fallbackUrl;
           });
+        } else if (cfg.src && cfg.src.startsWith('https://appassets.androidplatform.net/photos/')) {
+          pImg.src = cfg.src + (cfg.src.includes('?') ? '&r=1' : '?r=1');
         } else {
           pImg.src = fallbackUrl;
         }

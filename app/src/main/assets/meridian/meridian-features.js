@@ -1048,3 +1048,16 @@
 
   // Boot the complete Meridian Gazette application after all modules are loaded
   bootMeridianApp();
+
+  // v68: Quietly rescue & migrate legacy idb:// or data: photos into Android permanent filesDir/meridian_photos/
+  setTimeout(() => {
+    if (typeof PhotoVault !== 'undefined' && typeof PhotoVault.migrateLegacyPhotosToAndroid === 'function') {
+      PhotoVault.migrateLegacyPhotosToAndroid(state, (migratedCount) => {
+        if (migratedCount > 0) {
+          saveState();
+          if (typeof folioCacheRev !== 'undefined') folioCacheRev++;
+          if (typeof renderBoard === 'function') renderBoard(false);
+        }
+      }).catch(() => {});
+    }
+  }, 1200);

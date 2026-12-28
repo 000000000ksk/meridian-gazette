@@ -28,6 +28,7 @@ import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.FileInputStream
 import java.net.URLDecoder
 
 class MainActivity : AppCompatActivity() {
@@ -146,10 +147,38 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Throwable) { null }
             }
         }
+        val photoHandler = WebViewAssetLoader.PathHandler { path ->
+            try {
+                val raw = path.substringBefore('?').substringBefore('#')
+                val decoded = URLDecoder.decode(raw, "UTF-8").trim()
+                val file = if (decoded.isNotEmpty()) bridge.getPhotoFile(decoded) else null
+                if (file != null) {
+                    val lower = file.name.lowercase()
+                    val mime = when {
+                        lower.endsWith(".png") -> "image/png"
+                        lower.endsWith(".gif") -> "image/gif"
+                        lower.endsWith(".webp") -> "image/webp"
+                        lower.endsWith(".svg") -> "image/svg+xml"
+                        lower.endsWith(".bmp") -> "image/bmp"
+                        lower.endsWith(".avif") -> "image/avif"
+                        lower.endsWith(".mp4") || lower.endsWith(".m4v") -> "video/mp4"
+                        lower.endsWith(".webm") -> "video/webm"
+                        else -> "image/jpeg"
+                    }
+                    WebResourceResponse(mime, null, FileInputStream(file)).apply {
+                        responseHeaders = mapOf(
+                            "Cache-Control" to "public, max-age=31536000, immutable",
+                            "Access-Control-Allow-Origin" to "*"
+                        )
+                    }
+                } else null
+            } catch (_: Throwable) { null }
+        }
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .addPathHandler("/icons/", makeIconHandler(false))
             .addPathHandler("/icons-hatch/", makeIconHandler(true))
+            .addPathHandler("/photos/", photoHandler)
             .build()
 
         webView.settings.apply {
@@ -284,7 +313,7 @@ class MainActivity : AppCompatActivity() {
             })
         } catch (_: Throwable) {}
         val bootPrefs = getSharedPreferences("meridian_boot", Context.MODE_PRIVATE)
-        val cacheEpoch = 67
+        val cacheEpoch = 68
         if (bootPrefs.getInt("cache_epoch", 0) != cacheEpoch) {
             webView.clearCache(true)
             bootPrefs.edit().putInt("cache_epoch", cacheEpoch).apply()

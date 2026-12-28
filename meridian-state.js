@@ -267,24 +267,58 @@
   }
   
   // =========================================================
-  // ORIGINAL-RESOLUTION PHOTO VAULT (IndexedDB, zero compression)
+  // v68: PERMANENT ORIGINAL-RESOLUTION PHOTO VAULT
+  // - Android: Native filesDir/meridian_photos/ via chunked AndroidBridge
+  //   served at https://appassets.androidplatform.net/photos/<id>.<ext>
+  // - Web/PWA: IndexedDB storing detached ArrayBuffer + mime (reconstructed to Blob)
   // =========================================================
   const PhotoVault = (() => {
     const DB_NAME = 'meridian_photo_vault_v1';
     const STORE = 'photos';
+    const CHUNK_BYTES = 196608; // 192KB raw -> ~262KB Base64 (safely under 1MB Android Binder limit)
     const metaCache = new Map(); // ref -> { url, mime, isGif, isVideo, stillUrl }
     let dbPromise = null;
+
+    function hasAndroidPhotoVault() {
+      return typeof window !== 'undefined'
+        && typeof window.AndroidBridge !== 'undefined'
+        && window.AndroidBridge !== null
+        && typeof window.AndroidBridge.beginPhotoUpload === 'function'
+        && typeof window.AndroidBridge.appendPhotoChunk === 'function'
+        && typeof window.AndroidBridge.finishPhotoUpload === 'function';
+    }
 
     function inferMimeFromSrc(src) {
       if (!src || typeof src !== 'string') return '';
       const m = /^data:([^;,]+)/i.exec(src);
       if (m) return m[1].toLowerCase();
+      if (/\.png(\?|#|$)/i.test(src)) return 'image/png';
       if (/\.gif(\?|#|$)/i.test(src)) return 'image/gif';
       if (/\.webp(\?|#|$)/i.test(src)) return 'image/webp';
+      if (/\.avif(\?|#|$)/i.test(src)) return 'image/avif';
+      if (/\.svg(\?|#|$)/i.test(src)) return 'image/svg+xml';
       if (/\.mp4(\?|#|$)/i.test(src)) return 'video/mp4';
       if (/\.webm(\?|#|$)/i.test(src)) return 'video/webm';
       if (/\.m4v(\?|#|$)/i.test(src)) return 'video/mp4';
+      if (/\.jpe?g(\?|#|$)/i.test(src)) return 'image/jpeg';
       return '';
+    }
+
+    function extFromMimeOrName(mime, name) {
+      const mt = String(mime || '').toLowerCase();
+      if (mt === 'image/png') return 'png';
+      if (mt === 'image/gif') return 'gif';
+      if (mt === 'image/webp') return 'webp';
+      if (mt === 'image/avif') return 'avif';
+      if (mt === 'image/bmp') return 'bmp';
+      if (mt === 'image/svg+xml') return 'svg';
+      if (mt === 'video/mp4') return 'mp4';
+      if (mt === 'video/webm') return 'webm';
+      if (mt === 'image/jpeg' || mt === 'image/jpg') return 'jpg';
+      const nm = String(name || '').toLowerCase();
+      const m = /\.([a-z0-9]{2,5})$/.exec(nm);
+      if (m) return m[1];
+      return 'jpg';
     }
 
     function makeMeta(url, mime) {
@@ -296,6 +330,59 @@
         isVideo: mt.startsWith('video/'),
         stillUrl: ''
       };
+    }
+
+    function uint8ToBase64(bytes) {
+      let binary = '';
+      const sliceSize = 16384;
+      for (let i = 0; i < bytes.length; i += sliceSize) {
+        const sub = bytes.subarray(i, Math.min(i + sliceSize, bytes.length));
+        binary += String.fromCharCode.apply(null, sub);
+      }
+      return btoa(binary);
+    }
+
+    function saveBytesToAndroidVault(bytes, mime, name) {
+      if (!hasAndroidPhotoVault() || !bytes || !bytes.length) return '';
+      const ext = extFromMimeOrName(mime, name);
+      let fileName = '';
+      try {
+        fileName = String(window.AndroidBridge.beginPhotoUpload(ext) || '').trim();
+        if (!fileName) return '';
+        for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
+          const slice = bytes.subarray(offset, Math.min(offset + CHUNK_BYTES, bytes.length));
+          const b64 = uint8ToBase64(slice);
+          const ok = window.AndroidBridge.appendPhotoChunk(fileName, b64);
+          if (!ok) {
+            try { if (typeof window.AndroidBridge.abortPhotoUpload === 'function') window.AndroidBridge.abortPhotoUpload(fileName); } catch (_) {}
+            return '';
+          }
+        }
+        const finalUrl = String(window.AndroidBridge.finishPhotoUpload(fileName) || '').trim();
+        return finalUrl;
+      } catch (_) {
+        if (fileName) {
+          try { if (typeof window.AndroidBridge.abortPhotoUpload === 'function') window.AndroidBridge.abortPhotoUpload(fileName); } catch (_) {}
+        }
+        return '';
+      }
+    }
+
+    function readFileAsArrayBuffer(file) {
+      if (file && typeof file.arrayBuffer === 'function') {
+        return file.arrayBuffer().catch(() => new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error || new Error('read-failed'));
+          reader.readAsArrayBuffer(file);
+        }));
+      }
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error('read-failed'));
+        reader.readAsArrayBuffer(file);
+      });
     }
 
     function openDb() {
@@ -313,6 +400,20 @@
       return dbPromise;
     }
 
+    function recordToBlobAndMime(rec) {
+      if (!rec) return null;
+      if (typeof Blob !== 'undefined' && rec instanceof Blob) {
+        const mime = (rec.type || inferMimeFromSrc(rec.name || '') || 'image/jpeg').toLowerCase();
+        return { blob: rec, mime };
+      }
+      if (rec.buf) {
+        const mime = (rec.mime || 'image/jpeg').toLowerCase();
+        const blob = new Blob([rec.buf], { type: mime });
+        return { blob, mime };
+      }
+      return null;
+    }
+
     function fileToDataUrl(file) {
       return new Promise((resolve) => {
         const reader = new FileReader();
@@ -324,27 +425,45 @@
 
     async function saveFile(file) {
       if (!file) return '';
-      const id = 'p_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
-      const ref = 'idb://' + id;
       const mime = (file.type || inferMimeFromSrc(file.name || '') || 'image/jpeg').toLowerCase();
+      let buf = null;
       try {
-        // CRITICAL (Android WebView): Detach raw bytes from temporary content:// Photo Picker URI before IndexedDB write!
-        const buf = await file.arrayBuffer();
-        if (!buf || buf.byteLength === 0) throw new Error('empty-buffer');
-        const detachedBlob = new Blob([buf], { type: mime });
-        const db = await openDb();
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE, 'readwrite');
-          tx.objectStore(STORE).put({ buf, mime, size: buf.byteLength, savedAt: Date.now() }, id);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        });
-        const objUrl = URL.createObjectURL(detachedBlob);
-        metaCache.set(ref, makeMeta(objUrl, mime));
-        return ref;
+        buf = await readFileAsArrayBuffer(file);
       } catch (_) {
-        return await fileToDataUrl(file);
+        buf = null;
       }
+
+      // Path A (Android native): Save permanently to filesDir/meridian_photos/
+      if (buf && buf.byteLength > 0 && hasAndroidPhotoVault()) {
+        const nativeUrl = saveBytesToAndroidVault(new Uint8Array(buf), mime, file.name || '');
+        if (nativeUrl) {
+          metaCache.set(nativeUrl, makeMeta(nativeUrl, mime));
+          return nativeUrl;
+        }
+      }
+
+      // Path B (Web/PWA or fallback): Save detached ArrayBuffer to IndexedDB
+      if (buf && buf.byteLength > 0) {
+        const id = 'p_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+        const ref = 'idb://' + id;
+        try {
+          const db = await openDb();
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE, 'readwrite');
+            tx.objectStore(STORE).put({ buf, mime, size: buf.byteLength, savedAt: Date.now() }, id);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+          const detachedBlob = new Blob([buf], { type: mime });
+          const objUrl = URL.createObjectURL(detachedBlob);
+          metaCache.set(ref, makeMeta(objUrl, mime));
+          return ref;
+        } catch (_) {}
+      }
+
+      // Path C (Last resort): DataURL only if small enough not to overflow localStorage
+      if (file.size && file.size > 1200000) return '';
+      return await fileToDataUrl(file);
     }
 
     function invalidate(src) {
@@ -377,19 +496,116 @@
         const req = tx.objectStore(STORE).get(id);
         req.onsuccess = () => resolveDb(req.result || null);
         req.onerror = () => rejectDb(req.error);
-      })).then(blob => {
-        if (!blob) {
+      })).then(rec => {
+        const parsed = recordToBlobAndMime(rec);
+        if (!parsed || !parsed.blob) {
           onReady(makeMeta(fallbackUrl || '', ''));
           return;
         }
-        const objUrl = URL.createObjectURL(blob);
-        const mime = (blob.type || inferMimeFromSrc(blob.name || '')).toLowerCase();
-        const meta = makeMeta(objUrl, mime);
+        const objUrl = URL.createObjectURL(parsed.blob);
+        const meta = makeMeta(objUrl, parsed.mime);
         metaCache.set(src, meta);
         onReady(meta);
       }).catch(() => {
         onReady(makeMeta(fallbackUrl || '', ''));
       });
+    }
+
+    async function readIdbBytes(src) {
+      const id = src.slice(6);
+      try {
+        const db = await openDb();
+        const rec = await new Promise((resolveDb, rejectDb) => {
+          const tx = db.transaction(STORE, 'readonly');
+          const req = tx.objectStore(STORE).get(id);
+          req.onsuccess = () => resolveDb(req.result || null);
+          req.onerror = () => rejectDb(req.error);
+        });
+        if (!rec) return null;
+        if (rec.buf) {
+          const u8 = rec.buf instanceof Uint8Array ? rec.buf : new Uint8Array(rec.buf);
+          return { bytes: u8, mime: (rec.mime || 'image/jpeg').toLowerCase() };
+        }
+        if (typeof Blob !== 'undefined' && rec instanceof Blob) {
+          const ab = await readFileAsArrayBuffer(rec);
+          return { bytes: new Uint8Array(ab), mime: (rec.type || 'image/jpeg').toLowerCase() };
+        }
+        return null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function decodeDataUrlBytes(dataUrl) {
+      try {
+        const m = /^data:([^;,]+);base64,(.+)$/i.exec(dataUrl);
+        if (!m) return null;
+        const mime = m[1].toLowerCase();
+        const bin = atob(m[2]);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return { bytes, mime };
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function migrateLegacyPhotosToAndroid(stateObj, onMigrated) {
+      if (!hasAndroidPhotoVault() || !stateObj || !stateObj.layouts) return 0;
+      const targets = [];
+      const walk = (n) => {
+        if (!n) return;
+        if (n.dir) { walk(n.a); walk(n.b); return; }
+        if (n.type === 'photo' && n.config && typeof n.config.src === 'string') {
+          const s = n.config.src;
+          if (s.startsWith('idb://') || (s.startsWith('data:') && s.length > 2000)) {
+            targets.push({ obj: n.config, key: 'src' });
+          }
+        }
+        if (n.type === 'shelf' && n.config && Array.isArray(n.config.items)) {
+          n.config.items.forEach(it => {
+            if (it && typeof it.imgSrc === 'string') {
+              const s = it.imgSrc;
+              if (s.startsWith('idb://') || (s.startsWith('data:') && s.length > 2000)) {
+                targets.push({ obj: it, key: 'imgSrc' });
+              }
+            }
+          });
+        }
+      };
+      Object.keys(stateObj.layouts).forEach(k => walk(stateObj.layouts[k]));
+      if (!targets.length) return 0;
+
+      const migratedMap = new Map();
+      let count = 0;
+      for (let i = 0; i < targets.length; i++) {
+        const { obj, key } = targets[i];
+        const oldSrc = obj[key];
+        if (!oldSrc) continue;
+        if (migratedMap.has(oldSrc)) {
+          obj[key] = migratedMap.get(oldSrc);
+          count++;
+          continue;
+        }
+        let payload = null;
+        if (oldSrc.startsWith('idb://')) {
+          payload = await readIdbBytes(oldSrc);
+        } else if (oldSrc.startsWith('data:')) {
+          payload = decodeDataUrlBytes(oldSrc);
+        }
+        if (!payload || !payload.bytes || !payload.bytes.length) continue;
+        const nativeUrl = saveBytesToAndroidVault(payload.bytes, payload.mime, '');
+        if (nativeUrl) {
+          migratedMap.set(oldSrc, nativeUrl);
+          metaCache.set(nativeUrl, makeMeta(nativeUrl, payload.mime));
+          obj[key] = nativeUrl;
+          count++;
+        }
+      }
+      if (count > 0 && typeof onMigrated === 'function') {
+        try { onMigrated(count); } catch (_) {}
+      }
+      return count;
     }
 
     function getStillFrame(src, imgEl) {
@@ -434,7 +650,7 @@
       });
     }
 
-    return { saveFile, invalidate, resolve, resolveMedia, getStillFrame };
+    return { saveFile, invalidate, resolve, resolveMedia, getStillFrame, migrateLegacyPhotosToAndroid };
   })();
 
   function saveState() {

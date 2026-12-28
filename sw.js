@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meridian-gazette-v67';
+const CACHE_NAME = 'meridian-gazette-v68';
 const ASSETS = [
   './',
   './index.html',
@@ -35,6 +35,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/photos/') || url.pathname.startsWith('/icons/') || url.pathname.startsWith('/icons-hatch/')) return;
   event.respondWith(
     fetch(event.request)
       .then((resp) => {
