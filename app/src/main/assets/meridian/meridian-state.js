@@ -156,6 +156,8 @@
     flatMigratedV63: false,
     agentWire: null,
     appUsage: {},
+    subFolioRedirects: {},
+    indexFocusMigratedV67: false,
     autoFolioSchedule: false,
     homeFolioMorning: 0,
     homeFolioDay: 0,
@@ -187,6 +189,9 @@
       if (typeof p.flatMigratedV63 === 'boolean') state.flatMigratedV63 = p.flatMigratedV63;
       if (p.agentWire && typeof p.agentWire === 'object') state.agentWire = p.agentWire;
       if (p.appUsage && typeof p.appUsage === 'object') state.appUsage = p.appUsage;
+      if (p.subFolioRedirects && typeof p.subFolioRedirects === 'object') state.subFolioRedirects = p.subFolioRedirects;
+      if (typeof p.indexFocusMigratedV67 === 'boolean') state.indexFocusMigratedV67 = p.indexFocusMigratedV67;
+
       if (typeof p.autoFolioSchedule === 'boolean') state.autoFolioSchedule = p.autoFolioSchedule;
       if (typeof p.homeFolioMorning === 'number' && p.homeFolioMorning >= 0) state.homeFolioMorning = p.homeFolioMorning;
       if (typeof p.homeFolioDay === 'number' && p.homeFolioDay >= 0) state.homeFolioDay = p.homeFolioDay;
@@ -251,6 +256,10 @@
       };
       Object.keys(state.layouts).forEach(k => cleanArtNode(state.layouts[k]));
       if (typeof p.indexAutoFocus === 'boolean') state.indexAutoFocus = p.indexAutoFocus;
+      if (!state.indexFocusMigratedV67) {
+        state.indexAutoFocus = false;
+        state.indexFocusMigratedV67 = true;
+      }
       if (typeof p.homeResetToFirst === 'boolean') state.homeResetToFirst = p.homeResetToFirst;
       if (typeof p.rssUpdatedAt === 'number') state.rssUpdatedAt = p.rssUpdatedAt;
       migrateShelfUrls();
@@ -317,21 +326,34 @@
       if (!file) return '';
       const id = 'p_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
       const ref = 'idb://' + id;
-      const mime = (file.type || inferMimeFromSrc(file.name || '')).toLowerCase();
+      const mime = (file.type || inferMimeFromSrc(file.name || '') || 'image/jpeg').toLowerCase();
       try {
+        // CRITICAL (Android WebView): Detach raw bytes from temporary content:// Photo Picker URI before IndexedDB write!
+        const buf = await file.arrayBuffer();
+        if (!buf || buf.byteLength === 0) throw new Error('empty-buffer');
+        const detachedBlob = new Blob([buf], { type: mime });
         const db = await openDb();
         await new Promise((resolve, reject) => {
           const tx = db.transaction(STORE, 'readwrite');
-          tx.objectStore(STORE).put(file, id);
+          tx.objectStore(STORE).put({ buf, mime, size: buf.byteLength, savedAt: Date.now() }, id);
           tx.oncomplete = () => resolve();
           tx.onerror = () => reject(tx.error);
         });
-        const objUrl = URL.createObjectURL(file);
+        const objUrl = URL.createObjectURL(detachedBlob);
         metaCache.set(ref, makeMeta(objUrl, mime));
         return ref;
       } catch (_) {
         return await fileToDataUrl(file);
       }
+    }
+
+    function invalidate(src) {
+      if (!src) return;
+      const old = metaCache.get(src);
+      if (old && old.url && old.url.startsWith('blob:')) {
+        try { URL.revokeObjectURL(old.url); } catch (_) {}
+      }
+      metaCache.delete(src);
     }
 
     function resolveMedia(src, fallbackUrl, onReady) {
@@ -412,7 +434,7 @@
       });
     }
 
-    return { saveFile, resolve, resolveMedia, getStillFrame };
+    return { saveFile, invalidate, resolve, resolveMedia, getStillFrame };
   })();
 
   function saveState() {
@@ -434,6 +456,10 @@
         homeFolioNight: state.homeFolioNight ?? 0,
         darkDimMedia: state.darkDimMedia !== false,
         editLongPressOnly: Boolean(state.editLongPressOnly),
+        agentWire: state.agentWire || null,
+        appUsage: state.appUsage || {},
+        subFolioRedirects: state.subFolioRedirects || {},
+        indexFocusMigratedV67: Boolean(state.indexFocusMigratedV67),
         hiddenApps: state.hiddenApps || [],
         bookmarks: state.bookmarks || [],
         lastBriefDate: state.lastBriefDate || '',

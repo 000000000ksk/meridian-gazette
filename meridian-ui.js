@@ -1313,6 +1313,21 @@
       pImg.decoding = 'async';
       pImg.alt = cfg.caption || 'Plate';
       if (!cfg.src) pImg.src = fallbackUrl;
+      pImg.addEventListener('error', () => {
+        if (pImg.dataset.retriedVault === '1') {
+          if (pImg.src !== fallbackUrl) pImg.src = fallbackUrl;
+          return;
+        }
+        pImg.dataset.retriedVault = '1';
+        if (cfg.src && cfg.src.startsWith('idb://') && typeof PhotoVault.invalidate === 'function') {
+          PhotoVault.invalidate(cfg.src);
+          PhotoVault.resolveMedia(cfg.src, fallbackUrl, (m2) => {
+            pImg.src = (m2 && m2.url) ? m2.url : fallbackUrl;
+          });
+        } else {
+          pImg.src = fallbackUrl;
+        }
+      });
       applyPhotoCropStyle(pImg, cfg.crop);
       wrap.appendChild(pImg);
 
@@ -2338,6 +2353,19 @@
           if (meta.isVideo) {
             viewerContent.innerHTML = `<video id="viewerPhotoImg" class="viewer-photo-video flt-original" autoplay loop muted playsinline></video>`;
             const v = document.getElementById('viewerPhotoImg');
+            if (v) {
+              v.onerror = () => {
+                const fb = makeSpecimenDataUrl(cfg.seed || 0);
+                if (v.dataset.retriedVault === '1') { if (v.src !== fb) v.src = fb; return; }
+                v.dataset.retriedVault = '1';
+                if (cfg.src && cfg.src.startsWith('idb://') && typeof PhotoVault.invalidate === 'function') {
+                  PhotoVault.invalidate(cfg.src);
+                  PhotoVault.resolveMedia(cfg.src, fb, (m2) => { v.src = (m2 && m2.url) ? m2.url : fb; });
+                } else {
+                  v.src = fb;
+                }
+              };
+            }
             if (v) { v.src = meta.url; v.muted = true; v.play().catch(() => {}); }
           } else {
             const img = document.getElementById('viewerPhotoImg');
@@ -4456,7 +4484,9 @@
   }
 
   const MINI_TYPE_LABELS = {
-    article: '記事', shelf: '棚', clock: '時計', weather: '気象', photo: '写真', portal: '入口', memo: '電報', almanac: '暦', phonograph: '音楽', app: 'APP'
+    article: '記事', shelf: '棚', clock: '時計', weather: '気象', photo: '写真', portal: '入口',
+    memo: '電報', almanac: '暦', phonograph: '音楽', app: 'APP',
+    dispatch: '通知', chronometer: '計時', gauge: '計器', tally: '刻み', epigraph: '寸言', timetable: '予定', agent: 'AI'
   };
 
   function buildFolioMiniSvg(boardKey, fallbackDepth) {
@@ -4481,15 +4511,15 @@
       }
     }
 
-    const plateCount = Math.max(1, plates.length - 1);
-    for (let i = 0; i < plateCount; i++) {
-      const p = plates[i];
-      const key = `${boardKey}_${i}`;
-      const tree = state.layouts[key] || createDefaultTreeForPlate(fallbackDepth != null ? fallbackDepth : 1, i);
-      walkNode(tree, p.x + 2, p.y + 12, p.w, p.h);
-    }
-    const lastP = plates[plates.length - 1];
-    if (lastP) rects.push({ x: lastP.x + 2, y: lastP.y + 12, w: lastP.w, h: lastP.h, type: 'portal', isCore: true });
+    plates.forEach((p, idx) => {
+      if (p.isCore) {
+        rects.push({ x: p.x + 2, y: p.y + 12, w: p.w, h: p.h, type: 'portal', isCore: true });
+      } else {
+        const key = `${boardKey}_${idx}`;
+        const tree = state.layouts[key] || createDefaultTreeForPlate(fallbackDepth != null ? fallbackDepth : 1, idx);
+        walkNode(tree, p.x + 2, p.y + 12, p.w, p.h);
+      }
+    });
 
     const cellsSvg = rects.map(rc => {
       const fill = rc.isCore ? 'var(--ink)' : (rc.type === 'photo' || rc.type === 'weather' ? 'var(--paper)' : 'var(--paper-card)');

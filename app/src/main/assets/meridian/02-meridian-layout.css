@@ -3240,3 +3240,115 @@
   background: var(--ink);
   color: var(--paper);
 }
+
+/* v67: Layout Polish — Folio Card Header Wrapping, Mod Head Overflow & Agent Report Reader */
+.folio-card-top {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.folio-card-top > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.folio-base-pill,
+.folio-home-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.mod-head {
+  overflow: hidden;
+}
+.mod-kicker {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-report-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px dotted rgba(128,128,128,0.32);
+  background: transparent;
+  color: var(--ink);
+  padding: 4px 2px;
+  cursor: pointer;
+}
+.agent-report-row:active {
+  background: rgba(128,128,128,0.12);
+}
+.agent-report-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  font-size: 10.5px;
+  line-height: 1.28;
+}
+.agent-st-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+  border: 1px solid var(--ink);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1.1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.agent-st-badge.is-st-done {
+  background: var(--ink);
+  color: var(--paper);
+}
+.agent-st-badge.is-st-alert {
+  background: var(--accent, var(--ink));
+  color: var(--paper);
+  border-color: var(--accent, var(--ink));
+}
+.agent-open-chev {
+  font-size: 9px;
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+.agent-report-excerpt {
+  font-size: 9.5px;
+  line-height: 1.35;
+  opacity: 0.78;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding-left: 2px;
+}
+.agent-viewer-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  border-bottom: 1px dotted rgba(128,128,128,0.35);
+  padding: 6px 0;
+}
+.agent-viewer-card-main {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+.agent-full-body {
+  font-size: 13.5px;
+  line-height: 1.72;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 6px 0;
+}

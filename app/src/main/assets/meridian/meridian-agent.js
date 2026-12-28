@@ -1,10 +1,13 @@
 'use strict';
 // =========================================================
-// THE MERIDIAN GAZETTE — v64 AI Agent Wire Module
-// AGENT WIRE · エージェント日課・進捗モニター
-// Supports: JSON / GitHub Gist async sync + cache, Android Share Intent
-// Markdown/JSON ingest, manual checklist, full-screen viewer, BULLETIN alert
+// THE MERIDIAN GAZETTE — v67 AI Agent Wire Module (Report & Dispatch Reader)
+// AGENT WIRE · エージェント日課・実績レポート閲覧盤
+// Read-only AI status badges + actual report text + tap-to-open full reader
+// Supports: JSON / GitHub Gist async sync + cache, Android Share Intent ingest,
+// BULLETIN alert integration, and scrapbook clipping.
 // =========================================================
+
+let _agentViewerFocusId = null;
 
 function createDefaultAgentWire() {
   return {
@@ -13,15 +16,60 @@ function createDefaultAgentWire() {
     refreshMin: 15,
     lastSync: 0,
     status: 'STANDBY',
-    headline: '日課の待機中 — JSON同期・共有取込・手動追記に対応',
+    headline: 'JSONフィード同期または他アプリからの「共有」でAIエージェントの報告・日課を受信します。',
     progressPct: 0,
     tasks: [
-      { id: 'ag_1', title: '朝刊ブリーフィング確認', done: false, time: '08:00', note: '', alert: false },
-      { id: 'ag_2', title: '定例リサーチ・要約の回収', done: false, time: '12:00', note: '', alert: false },
-      { id: 'ag_3', title: '夜の進捗ログ整理', done: false, time: '21:00', note: '', alert: false }
+      {
+        id: 'ag_1',
+        title: '朝刊ブリーフィングの収集',
+        status: 'done',
+        done: true,
+        time: '08:00',
+        summary: '主要ニュースと予定の要点を整理済み。タップすると詳細本文を開けます。',
+        body: '朝の巡回レポートのサンプルです。\n\nGitHub Gist の JSON URL を設定するか、Gemini や Muse などの出力を「共有 → THE MERIDIAN GAZETTE → AI日課に取込」で送ると、実際の報告本文がここに格納され、盤面タップでそのまま全文を読めます。',
+        url: '',
+        alert: false
+      },
+      {
+        id: 'ag_2',
+        title: '定例リサーチ・要約の回収',
+        status: 'running',
+        done: false,
+        time: '12:00',
+        summary: '対象トピックの最新動向を巡回収集中。完了次第ここに本文が反映されます。',
+        body: '現在巡回中のタスクのサンプルです。JSON フィードの status を running / done / pending / alert で渡すと、盤面の表示と進捗ゲージが自動更新されます。',
+        url: '',
+        alert: false
+      },
+      {
+        id: 'ag_3',
+        title: '夜の進捗ログ整理',
+        status: 'pending',
+        done: false,
+        time: '21:00',
+        summary: '本日の完了事項と翌日の引き継ぎ事項をまとめる予定。',
+        body: '夜のまとめ枠のサンプルです。共有テキスト（見出し＋本文、または箇条書き）をそのまま取り込めます。',
+        url: '',
+        alert: false
+      }
     ],
     logs: []
   };
+}
+
+function normalizeItemStatus(rawStatus, doneFlag, alertFlag) {
+  const s = String(rawStatus || '').trim().toLowerCase();
+  if (alertFlag || ['alert', 'error', 'blocked', 'warn', 'warning', 'urgent', 'failed'].includes(s)) return 'alert';
+  if (doneFlag || ['done', 'completed', 'ok', 'finished', 'success'].includes(s)) return 'done';
+  if (['running', 'active', 'working', 'in_progress', 'progress'].includes(s)) return 'running';
+  return 'pending';
+}
+
+function agentItemStatusLabel(st) {
+  if (st === 'done') return '完了';
+  if (st === 'running') return '実行中';
+  if (st === 'alert') return '要確認';
+  return '待機';
 }
 
 function ensureAgentWireState() {
@@ -37,14 +85,22 @@ function ensureAgentWireState() {
   if (typeof aw.headline !== 'string') aw.headline = '';
   if (!Array.isArray(aw.tasks)) aw.tasks = [];
   if (!Array.isArray(aw.logs)) aw.logs = [];
-  aw.tasks = aw.tasks.filter(t => t && typeof t === 'object' && String(t.title || '').trim()).map((t, i) => ({
-    id: String(t.id || ('ag_' + (i + 1) + '_' + Date.now())),
-    title: String(t.title || '').trim().slice(0, 120),
-    done: Boolean(t.done),
-    time: String(t.time || '').trim().slice(0, 16),
-    note: String(t.note || '').trim().slice(0, 160),
-    alert: Boolean(t.alert)
-  }));
+  aw.tasks = aw.tasks.filter(t => t && typeof t === 'object' && String(t.title || t.summary || t.body || '').trim()).map((t, i) => {
+    const st = normalizeItemStatus(t.status, Boolean(t.done), Boolean(t.alert));
+    const rawBody = String(t.body || t.detail || t.content || t.note || t.summary || '').trim();
+    const rawSummary = String(t.summary || t.note || rawBody.split(/\r?\n/)[0] || '').trim();
+    return {
+      id: String(t.id || ('ag_' + (i + 1) + '_' + Date.now())),
+      title: String(t.title || rawSummary || 'エージェント報告').trim().slice(0, 120),
+      status: st,
+      done: st === 'done',
+      alert: st === 'alert',
+      time: String(t.time || t.at || t.updatedAt || '').trim().slice(0, 20),
+      summary: rawSummary.slice(0, 180),
+      body: rawBody.slice(0, 8000),
+      url: String(t.url || t.link || '').trim().slice(0, 500)
+    };
+  });
   aw.progressPct = computeAgentProgress(aw);
   return aw;
 }
@@ -55,7 +111,7 @@ function computeAgentProgress(aw) {
     const p = Number(aw?.progressPct);
     return Number.isFinite(p) ? Math.max(0, Math.min(100, Math.round(p))) : 0;
   }
-  const doneCnt = tasks.filter(t => t.done).length;
+  const doneCnt = tasks.filter(t => t.status === 'done' || t.done).length;
   return Math.round((doneCnt / tasks.length) * 100);
 }
 
@@ -93,27 +149,30 @@ function parseAgentJsonObject(obj) {
   if (typeof name === 'string' && name.trim()) aw.agentName = name.trim().slice(0, 28);
   if (obj.status) aw.status = normalizeAgentStatus(obj.status);
   const hl = obj.headline || obj.summary || obj.message || obj.note;
-  if (typeof hl === 'string' && hl.trim()) aw.headline = hl.trim().slice(0, 180);
+  if (typeof hl === 'string' && hl.trim()) aw.headline = hl.trim().slice(0, 220);
 
-  const rawTasks = obj.tasks || obj.routines || obj.items || obj.checklist;
+  const rawTasks = obj.reports || obj.tasks || obj.routines || obj.items || obj.entries;
   if (Array.isArray(rawTasks)) {
     aw.tasks = rawTasks.map((it, idx) => {
       if (typeof it === 'string') {
-        return { id: 'ag_' + idx + '_' + Date.now(), title: it.trim(), done: false, time: '', note: '', alert: false };
+        const s = it.trim();
+        return { id: 'ag_' + idx + '_' + Date.now(), title: s.slice(0, 80), status: 'done', done: true, alert: false, time: '', summary: s.slice(0, 160), body: s, url: '' };
       }
       if (!it || typeof it !== 'object') return null;
-      const title = String(it.title || it.text || it.name || it.label || '').trim();
-      if (!title) return null;
-      const st = String(it.status || '').toLowerCase();
-      const done = Boolean(it.done ?? it.completed ?? it.checked ?? (st === 'done' || st === 'completed' || st === 'ok'));
-      const alert = Boolean(it.alert ?? (st === 'alert' || st === 'blocked' || st === 'error' || st === 'urgent'));
+      const body = String(it.body || it.content || it.detail || it.note || it.summary || '').trim();
+      const title = String(it.title || it.text || it.name || it.label || body.split(/\r?\n/)[0] || '').trim();
+      if (!title && !body) return null;
+      const st = normalizeItemStatus(it.status, Boolean(it.done ?? it.completed ?? it.checked), Boolean(it.alert));
       return {
         id: String(it.id || ('ag_' + idx + '_' + Date.now())),
         title: title.slice(0, 120),
-        done,
-        time: String(it.time || it.at || it.due || '').trim().slice(0, 16),
-        note: String(it.note || it.detail || '').trim().slice(0, 160),
-        alert
+        status: st,
+        done: st === 'done',
+        alert: st === 'alert',
+        time: String(it.time || it.at || it.due || it.updatedAt || '').trim().slice(0, 20),
+        summary: String(it.summary || it.note || body.split(/\r?\n/)[0] || '').trim().slice(0, 180),
+        body: (body || title).slice(0, 8000),
+        url: String(it.url || it.link || '').trim().slice(0, 500)
       };
     }).filter(Boolean);
   }
@@ -137,96 +196,104 @@ function ingestAgentText(rawText, sourceTitle = '') {
   if (!txt) return { ok: false, reason: 'empty' };
   const aw = ensureAgentWireState();
 
-  // 1. Try JSON object extraction (supports fenced ```json ... ``` blocks too)
+  // 1. Try JSON payload (also supports ```json ... ``` fenced blocks)
   const jsonCandidate = txt.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
   if (jsonCandidate.startsWith('{') && jsonCandidate.endsWith('}')) {
     try {
       const parsed = JSON.parse(jsonCandidate);
       parseAgentJsonObject(parsed);
-      appendAgentLog(`JSON取込: ${aw.headline || (aw.tasks.length + '件の日課')}`, aw.status === 'ALERT' ? 'alert' : 'info');
+      appendAgentLog(`JSON受信: ${aw.headline || (aw.tasks.length + '件の報告')}`, aw.status === 'ALERT' ? 'alert' : 'info');
       saveState();
       refreshAgentSurface();
       return { ok: true, mode: 'json', count: aw.tasks.length };
     } catch (_) {}
   }
 
-  // 2. Parse Markdown / plain-text checklist lines
-  const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const parsedTasks = [];
+  // 2. Parse Markdown sections / bullets / free-form AI report text while preserving full body
+  const urlMatch = /https?:\/\/\S+/.exec(txt);
+  const foundUrl = urlMatch ? urlMatch[0] : '';
+  const lines = txt.split(/\r?\n/);
+  const parsedItems = [];
+  let currentItem = null;
   let headlineCandidate = sourceTitle ? String(sourceTitle).trim() : '';
   let hasAlert = false;
 
-  lines.forEach((line, idx) => {
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    if (!line) {
+      if (currentItem) currentItem.body += '\n';
+      return;
+    }
     const chk = /^(?:[-*•・]\s*)?\[([ xX✓✔■!])\]\s*(.+)$/.exec(line);
-    if (chk) {
-      const mark = chk[1];
-      const title = chk[2].trim();
-      const done = mark === 'x' || mark === 'X' || mark === '✓' || mark === '✔' || mark === '■';
-      const alert = mark === '!' || /(!|要確認|ALERT|警告|エラー)/i.test(title);
-      if (alert && !done) hasAlert = true;
-      parsedTasks.push({ id: 'ag_in_' + idx + '_' + Date.now(), title: title.slice(0, 120), done, time: '', note: '', alert });
+    const bul = !chk ? /^(?:[-*•・]|\d+[.)]|#{1,3})\s+(.+)$/.exec(line) : null;
+    if (chk || bul) {
+      const mark = chk ? chk[1] : '';
+      const title = (chk ? chk[2] : bul[1]).trim();
+      const isDone = mark === 'x' || mark === 'X' || mark === '✓' || mark === '✔' || mark === '■' || /(完了|済み|DONE)/i.test(title);
+      const isAlert = mark === '!' || /(要確認|ALERT|警告|エラー|失敗)/i.test(title);
+      const isRun = /(実行中|進行中|処理中|RUNNING)/i.test(title);
+      const st = isAlert ? 'alert' : (isDone ? 'done' : (isRun ? 'running' : 'pending'));
+      if (st === 'alert') hasAlert = true;
+      currentItem = {
+        id: 'ag_in_' + idx + '_' + Date.now(),
+        title: title.slice(0, 120),
+        status: st,
+        done: st === 'done',
+        alert: st === 'alert',
+        time: new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }),
+        summary: '',
+        body: title,
+        url: foundUrl
+      };
+      parsedItems.push(currentItem);
       return;
     }
-    const bul = /^(?:[-*•・]|\d+[.)])\s+(.+)$/.exec(line);
-    if (bul) {
-      const title = bul[1].trim();
-      const alert = /(要確認|ALERT|警告|エラー)/i.test(title);
-      if (alert) hasAlert = true;
-      parsedTasks.push({ id: 'ag_in_' + idx + '_' + Date.now(), title: title.slice(0, 120), done: false, time: '', note: '', alert });
-      return;
+    if (currentItem) {
+      currentItem.body += '\n' + line;
+      if (!currentItem.summary) currentItem.summary = line.slice(0, 180);
+    } else if (!headlineCandidate) {
+      headlineCandidate = line.slice(0, 160);
     }
-    if (!headlineCandidate) headlineCandidate = line.slice(0, 160);
   });
 
-  if (parsedTasks.length > 0) {
-    aw.tasks = parsedTasks;
+  if (parsedItems.length > 0) {
+    parsedItems.forEach(it => {
+      it.body = it.body.trim().slice(0, 8000);
+      if (!it.summary) it.summary = it.body.split(/\r?\n/).slice(1).join(' ').trim().slice(0, 180) || it.title;
+    });
+    aw.tasks = parsedItems;
     if (headlineCandidate) aw.headline = headlineCandidate;
     aw.status = hasAlert ? 'ALERT' : 'ACTIVE';
     aw.progressPct = computeAgentProgress(aw);
     aw.lastSync = Date.now();
-    appendAgentLog(`テキスト取込: ${parsedTasks.length}件の日課を更新`, hasAlert ? 'alert' : 'info');
+    appendAgentLog(`報告受信: ${parsedItems.length}件`, hasAlert ? 'alert' : 'info');
   } else {
-    aw.headline = (headlineCandidate || txt).slice(0, 160);
+    // Plain prose report from AI: prepend as a full readable report card!
+    const title = (headlineCandidate || txt.split(/\r?\n/)[0] || 'AIエージェント報告').slice(0, 80);
     const alert = /(要確認|ALERT|警告|エラー|失敗)/i.test(txt);
+    const nowTime = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+    aw.tasks.unshift({
+      id: 'ag_rep_' + Date.now(),
+      title,
+      status: alert ? 'alert' : 'done',
+      done: !alert,
+      alert,
+      time: nowTime,
+      summary: txt.replace(/\s+/g, ' ').trim().slice(0, 180),
+      body: txt.slice(0, 8000),
+      url: foundUrl
+    });
+    if (aw.tasks.length > 24) aw.tasks = aw.tasks.slice(0, 24);
+    aw.headline = title;
     aw.status = alert ? 'ALERT' : 'ACTIVE';
+    aw.progressPct = computeAgentProgress(aw);
     aw.lastSync = Date.now();
-    appendAgentLog(aw.headline, alert ? 'alert' : 'info');
+    appendAgentLog(title, alert ? 'alert' : 'info');
   }
 
   saveState();
   refreshAgentSurface();
-  return { ok: true, mode: parsedTasks.length ? 'checklist' : 'headline', count: parsedTasks.length };
-}
-
-function toggleAgentTask(taskId) {
-  const aw = ensureAgentWireState();
-  const t = aw.tasks.find(x => x.id === taskId);
-  if (!t) return;
-  t.done = !t.done;
-  aw.progressPct = computeAgentProgress(aw);
-  if (aw.status === 'ALERT' && !aw.tasks.some(x => x.alert && !x.done)) {
-    aw.status = 'ACTIVE';
-  }
-  saveState();
-  refreshAgentSurface();
-}
-
-function addAgentTask(title, time = '') {
-  const clean = String(title || '').trim();
-  if (!clean) return false;
-  const aw = ensureAgentWireState();
-  aw.tasks.push({
-    id: 'ag_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
-    title: clean.slice(0, 120),
-    done: false,
-    time: String(time || '').trim().slice(0, 16),
-    note: '',
-    alert: false
-  });
-  aw.progressPct = computeAgentProgress(aw);
-  saveState();
-  refreshAgentSurface();
-  return true;
+  return { ok: true, mode: parsedItems.length ? 'reports' : 'prose', count: parsedItems.length || 1 };
 }
 
 function deleteAgentTask(taskId) {
@@ -267,12 +334,12 @@ async function syncAgentWireFeed(manual = false) {
       if (res && res.ok) raw = await res.text();
     }
     if (!raw || !raw.trim()) {
-      if (manual && typeof showToast === 'function') showToast('エージェント日課の取得に失敗しました');
+      if (manual && typeof showToast === 'function') showToast('エージェント報告の取得に失敗しました');
       return false;
     }
     const r = ingestAgentText(raw);
     if (r.ok) {
-      if (manual && typeof showToast === 'function') showToast(`${aw.agentName} の日課を同期しました（${aw.progressPct}%）`);
+      if (manual && typeof showToast === 'function') showToast(`${aw.agentName} の最新報告を同期しました`);
       return true;
     }
     return false;
@@ -286,29 +353,36 @@ async function syncAgentWireFeed(manual = false) {
 
 function getAgentBulletinAlert() {
   const aw = ensureAgentWireState();
-  const alertTask = aw.tasks.find(t => t.alert && !t.done);
+  const alertTask = aw.tasks.find(t => t.status === 'alert' || t.alert);
   if (aw.status === 'ALERT' || alertTask) {
-    const msg = alertTask ? alertTask.title : (aw.headline || '要確認のアラートがあります');
+    const msg = alertTask ? (alertTask.title + (alertTask.summary && alertTask.summary !== alertTask.title ? ' — ' + alertTask.summary : '')) : (aw.headline || '要確認のアラートがあります');
     return {
       tag: `${(aw.agentName || 'AGENT').slice(0, 8).toUpperCase()} !`,
       text: msg,
       isAlert: true
     };
   }
-  const undone = aw.tasks.find(t => !t.done);
-  const doneCnt = aw.tasks.filter(t => t.done).length;
+  const running = aw.tasks.find(t => t.status === 'running') || aw.tasks[0];
+  const doneCnt = aw.tasks.filter(t => t.status === 'done' || t.done).length;
   return {
     tag: (aw.agentName || 'AGENT').slice(0, 10).toUpperCase(),
-    text: undone ? `[${doneCnt}/${aw.tasks.length}] ${undone.title}` : (aw.headline || `全日課完了 (${aw.progressPct}%)`),
+    text: running ? `[${doneCnt}/${aw.tasks.length}] ${running.title}` : (aw.headline || `報告待機中 (${aw.progressPct}%)`),
     isAlert: false
   };
+}
+
+function openAgentReportViewer(originEl, node, focusId = null) {
+  _agentViewerFocusId = focusId || null;
+  if (typeof openLeafViewer === 'function') {
+    openLeafViewer(originEl, node);
+  }
 }
 
 function renderAgentPlate(leafEl, node, isMicro) {
   const aw = ensureAgentWireState();
   const cfg = node.config || {};
   const agentTitle = (cfg.agentName || aw.agentName || 'MUSE').trim();
-  const doneCnt = aw.tasks.filter(t => t.done).length;
+  const doneCnt = aw.tasks.filter(t => t.status === 'done' || t.done).length;
   const totalCnt = aw.tasks.length;
   const pct = computeAgentProgress(aw);
 
@@ -343,7 +417,7 @@ function renderAgentPlate(leafEl, node, isMicro) {
     syncBtn.title = '今すぐ同期';
     syncBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (state.editing) return;
+      if (state.isEditMode) return;
       playSfx('snap');
       syncAgentWireFeed(true);
     });
@@ -368,52 +442,117 @@ function renderAgentPlate(leafEl, node, isMicro) {
     wrap.appendChild(hl);
   }
 
-  // Interactive routine checklist
+  // Report list (Read-only AI status + actual excerpt text; tap to open full text!)
   const list = document.createElement('div');
   list.className = 'agent-task-list';
-  const maxShow = isMicro ? 2 : 5;
+  const maxShow = isMicro ? 2 : 4;
   if (!aw.tasks.length) {
     const empty = document.createElement('div');
     empty.className = 'agent-empty';
-    empty.textContent = 'タップして日課を追加・共有取込';
+    empty.textContent = 'タップしてAI報告・同期設定を開く';
     list.appendChild(empty);
   } else {
     aw.tasks.slice(0, maxShow).forEach(t => {
       const row = document.createElement('button');
       row.type = 'button';
-      row.className = 'agent-task-row' + (t.done ? ' is-done' : '') + (t.alert && !t.done ? ' is-alert' : '');
-      row.innerHTML = `<span class="agent-check-box">${t.done ? '■' : ' '}</span><span class="agent-task-title">${escapeHtml(t.title)}</span>${t.time ? `<span class="agent-task-time">${escapeHtml(t.time)}</span>` : ''}`;
+      row.className = 'agent-report-row is-st-' + (t.status || 'pending');
+      const excerpt = (t.summary && t.summary !== t.title) ? t.summary : '';
+      row.innerHTML = `
+        <div class="agent-report-head">
+          <span class="agent-st-badge is-st-${escapeAttr(t.status || 'pending')}">${escapeHtml(agentItemStatusLabel(t.status))}</span>
+          <span class="agent-task-title">${escapeHtml(t.title)}</span>
+          ${t.time ? `<span class="agent-task-time">${escapeHtml(t.time)}</span>` : ''}
+          <span class="agent-open-chev">↗</span>
+        </div>
+        ${(!isMicro && excerpt) ? `<div class="agent-report-excerpt">${escapeHtml(excerpt)}</div>` : ''}`;
       row.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (state.editing) return;
+        if (state.isEditMode) return;
         playSfx('tap');
-        toggleAgentTask(t.id);
+        openAgentReportViewer(row, node, t.id);
       });
       list.appendChild(row);
     });
     if (aw.tasks.length > maxShow) {
       const more = document.createElement('div');
       more.className = 'agent-more-hint';
-      more.textContent = `他 ${aw.tasks.length - maxShow} 件 — タップで全画面表示`;
+      more.textContent = `他 ${aw.tasks.length - maxShow} 件の報告 — タップで全件閲覧`;
       list.appendChild(more);
     }
   }
   wrap.appendChild(list);
 
-  // Tap background to open full-screen viewer
+  // Tap background to open full-screen hub
   wrap.addEventListener('click', () => {
-    if (state.editing) return;
-    if (typeof openViewer === 'function') openViewer(node, wrap);
+    if (state.isEditMode) return;
+    openAgentReportViewer(wrap, node, null);
   });
 
   leafEl.appendChild(wrap);
 }
 
 function renderAgentViewerBody(box, node) {
+  let focusedId = _agentViewerFocusId;
+  _agentViewerFocusId = null;
+
   const render = () => {
     const aw = ensureAgentWireState();
     const pct = computeAgentProgress(aw);
-    const doneCnt = aw.tasks.filter(t => t.done).length;
+    const doneCnt = aw.tasks.filter(t => t.status === 'done' || t.done).length;
+
+    // Detail Reader Mode when a specific report is focused
+    const focusedItem = focusedId ? aw.tasks.find(t => t.id === focusedId) : null;
+    if (focusedItem) {
+      const idx = aw.tasks.indexOf(focusedItem);
+      const prevItem = idx > 0 ? aw.tasks[idx - 1] : null;
+      const nextItem = idx >= 0 && idx < aw.tasks.length - 1 ? aw.tasks[idx + 1] : null;
+      box.innerHTML = `
+        <div class="agent-viewer">
+          <div class="agent-viewer-head" style="margin-bottom:10px">
+            <button class="action-btn" id="agBackToList" type="button" style="padding:5px 10px;font-size:11px">← 報告一覧へ</button>
+            <span class="agent-st-badge is-st-${escapeAttr(focusedItem.status)}" style="margin-left:auto">${escapeHtml(agentItemStatusLabel(focusedItem.status))}</span>
+            ${focusedItem.time ? `<span style="font-family:var(--font-mono);font-size:11px;opacity:.75">${escapeHtml(focusedItem.time)}</span>` : ''}
+          </div>
+          <h3 style="font-family:var(--font-serif, serif);font-size:17px;line-height:1.35;margin:0 0 10px;padding-bottom:8px;border-bottom:1.5px solid var(--ink)">${escapeHtml(focusedItem.title)}</h3>
+          <div class="agent-full-body">${escapeHtml(focusedItem.body || focusedItem.summary || '本文なし')}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:14px">
+            <button class="action-btn" id="agCopyReport" type="button" style="flex:1">本文コピー</button>
+            <button class="action-btn" id="agClipReport" type="button" style="flex:1">切り抜き保存</button>
+            ${focusedItem.url ? `<button class="action-btn primary" id="agOpenUrl" type="button" style="flex:1">リンクを開く ↗</button>` : ''}
+          </div>
+          <div style="display:flex;gap:6px;margin-top:10px">
+            <button class="action-btn" id="agPrevRep" type="button" style="flex:1" ${prevItem ? '' : 'disabled'}>◀ 前の報告</button>
+            <button class="action-btn" id="agNextRep" type="button" style="flex:1" ${nextItem ? '' : 'disabled'}>次の報告 ▶</button>
+          </div>
+        </div>`;
+
+      box.querySelector('#agBackToList')?.addEventListener('click', () => { focusedId = null; playSfx('tap'); render(); });
+      box.querySelector('#agPrevRep')?.addEventListener('click', () => { if (prevItem) { focusedId = prevItem.id; playSfx('tap'); render(); } });
+      box.querySelector('#agNextRep')?.addEventListener('click', () => { if (nextItem) { focusedId = nextItem.id; playSfx('tap'); render(); } });
+      box.querySelector('#agCopyReport')?.addEventListener('click', async () => {
+        const fullTxt = `${focusedItem.title}\n\n${focusedItem.body || focusedItem.summary || ''}`;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(fullTxt);
+          playSfx('snap');
+          showToast('報告本文をコピーしました');
+        } catch (_) {
+          showToast('コピーに失敗しました');
+        }
+      });
+      box.querySelector('#agClipReport')?.addEventListener('click', () => {
+        if (typeof clipArticleToScrapbook === 'function') {
+          clipArticleToScrapbook(focusedItem.title, focusedItem.body || focusedItem.summary, focusedItem.url);
+        }
+      });
+      box.querySelector('#agOpenUrl')?.addEventListener('click', () => {
+        if (focusedItem.url && typeof launchNativeOrUrl === 'function') {
+          launchNativeOrUrl(focusedItem.url, focusedItem.title, '');
+        }
+      });
+      return;
+    }
+
+    // Hub / List Mode
     box.innerHTML = `
       <div class="agent-viewer">
         <div class="agent-viewer-head">
@@ -424,42 +563,47 @@ function renderAgentViewerBody(box, node) {
         <div class="agent-meter-track" style="height:8px;margin:8px 0"><div class="agent-meter-fill" style="width:${pct}%"></div></div>
         ${aw.headline ? `<div class="agent-headline" style="-webkit-line-clamp:3;margin-bottom:10px">${escapeHtml(aw.headline)}</div>` : ''}
 
-        <div class="ctrl-label" style="margin-bottom:4px">日課・タスク一覧（タップで完了切替）</div>
-        <div id="agViewerList" class="agent-task-list" style="margin-bottom:10px"></div>
+        <div class="ctrl-label" style="margin-bottom:5px">受信済みの報告・日課（タップして全文を読む）</div>
+        <div id="agViewerList" class="agent-task-list" style="margin-bottom:14px"></div>
 
-        <div style="display:flex;gap:6px;margin-bottom:14px">
-          <input class="field-input" id="agNewTaskInput" type="text" placeholder="新しい日課を追加..." style="flex:1">
-          <button class="action-btn primary" id="agNewTaskBtn" type="button" style="white-space:nowrap">追加</button>
-        </div>
-
-        <div class="ctrl-label" style="margin-bottom:4px">JSON / Markdown チェックリスト取込</div>
-        <textarea class="field-input" id="agIngestBox" rows="3" placeholder="- [x] 完了タスク&#10;- [ ] 未完了タスク&#10;または JSON ペイロード" style="resize:vertical;margin-bottom:6px"></textarea>
+        <div class="ctrl-label" style="margin-bottom:4px">AI出力・JSON・Markdown テキストの手動取込</div>
+        <textarea class="field-input" id="agIngestBox" rows="3" placeholder="AIエージェントの出力本文・箇条書き・JSONを貼り付けて取り込めます" style="resize:vertical;margin-bottom:6px"></textarea>
         <div style="display:flex;gap:6px;margin-bottom:14px">
           <button class="action-btn" id="agPasteBtn" type="button" style="flex:1">クリップボード貼付</button>
-          <button class="action-btn primary" id="agIngestBtn" type="button" style="flex:1">日課に反映</button>
+          <button class="action-btn primary" id="agIngestBtn" type="button" style="flex:1">報告として取込</button>
         </div>
 
-        <div class="ctrl-label" style="margin-bottom:4px">外部フィード同期 URL（JSON / GitHub Gist Raw）</div>
+        <div class="ctrl-label" style="margin-bottom:4px">外部フィード自動同期 URL（JSON / GitHub Gist Raw）</div>
         <div style="display:flex;gap:6px;margin-bottom:12px">
           <input class="field-input" id="agFeedUrlInput" type="url" value="${escapeAttr(aw.feedUrl)}" placeholder="https://gist.githubusercontent.com/..." style="flex:1">
           <button class="action-btn" id="agSyncNowBtn" type="button" style="white-space:nowrap">今すぐ同期</button>
         </div>
 
-        ${aw.logs.length ? `<div class="ctrl-label" style="margin-bottom:4px">最近の通信記録</div><div class="agent-log-list">${aw.logs.slice(0, 6).map(l => `<div class="agent-log-item${l.level === 'alert' ? ' is-alert' : ''}"><span>${escapeHtml(formatAgentRelativeTime(l.ts))}</span> ${escapeHtml(l.text)}</div>`).join('')}</div>` : ''}
+        ${aw.logs.length ? `<div class="ctrl-label" style="margin-bottom:4px">最近の受信ログ</div><div class="agent-log-list">${aw.logs.slice(0, 6).map(l => `<div class="agent-log-item${l.level === 'alert' ? ' is-alert' : ''}"><span>${escapeHtml(formatAgentRelativeTime(l.ts))}</span> ${escapeHtml(l.text)}</div>`).join('')}</div>` : ''}
       </div>`;
 
     const listEl = box.querySelector('#agViewerList');
     if (listEl) {
       if (!aw.tasks.length) {
-        listEl.innerHTML = '<div class="agent-empty">日課はまだありません</div>';
+        listEl.innerHTML = '<div class="agent-empty">まだ報告はありません。共有またはJSON同期で取り込めます。</div>';
       } else {
         aw.tasks.forEach(t => {
           const row = document.createElement('div');
-          row.className = 'agent-task-row is-viewer' + (t.done ? ' is-done' : '') + (t.alert && !t.done ? ' is-alert' : '');
-          row.innerHTML = `<button type="button" class="agent-row-main"><span class="agent-check-box">${t.done ? '■' : ' '}</span><span class="agent-task-title">${escapeHtml(t.title)}</span>${t.time ? `<span class="agent-task-time">${escapeHtml(t.time)}</span>` : ''}</button><button type="button" class="agent-del-btn" aria-label="削除">×</button>`;
-          row.querySelector('.agent-row-main')?.addEventListener('click', () => {
+          row.className = 'agent-viewer-card is-st-' + (t.status || 'pending');
+          const excerpt = (t.summary && t.summary !== t.title) ? t.summary : (t.body || '');
+          row.innerHTML = `
+            <button type="button" class="agent-viewer-card-main">
+              <div class="agent-report-head">
+                <span class="agent-st-badge is-st-${escapeAttr(t.status || 'pending')}">${escapeHtml(agentItemStatusLabel(t.status))}</span>
+                <span class="agent-task-title" style="white-space:normal;font-weight:700">${escapeHtml(t.title)}</span>
+                ${t.time ? `<span class="agent-task-time">${escapeHtml(t.time)}</span>` : ''}
+              </div>
+              ${excerpt ? `<div class="agent-report-excerpt" style="-webkit-line-clamp:2;margin-top:3px">${escapeHtml(excerpt)}</div>` : ''}
+            </button>
+            <button type="button" class="agent-del-btn" aria-label="削除">×</button>`;
+          row.querySelector('.agent-viewer-card-main')?.addEventListener('click', () => {
+            focusedId = t.id;
             playSfx('tap');
-            toggleAgentTask(t.id);
             render();
           });
           row.querySelector('.agent-del-btn')?.addEventListener('click', () => {
@@ -472,32 +616,14 @@ function renderAgentViewerBody(box, node) {
       }
     }
 
-    const inp = box.querySelector('#agNewTaskInput');
-    box.querySelector('#agNewTaskBtn')?.addEventListener('click', () => {
-      if (inp && addAgentTask(inp.value)) {
-        playSfx('snap');
-        render();
-      }
-    });
-    inp?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && addAgentTask(inp.value)) {
-        playSfx('snap');
-        render();
-      }
-    });
-
     const ingestBox = box.querySelector('#agIngestBox');
     box.querySelector('#agPasteBtn')?.addEventListener('click', async () => {
-      try {
-        if (navigator.clipboard && navigator.clipboard.readText) {
-          const clip = await navigator.clipboard.readText();
-          if (clip && ingestBox) {
-            ingestBox.value = clip;
-            showToast('クリップボードから貼り付けました');
-          }
-        }
-      } catch (_) {
-        showToast('貼り付け欄を長押ししてペーストしてください');
+      const clip = typeof readMeridianClipboardText === 'function' ? await readMeridianClipboardText() : '';
+      if (clip && ingestBox) {
+        ingestBox.value = clip;
+        showToast('クリップボードから貼り付けました');
+      } else {
+        showToast('クリップボードが空か取得できませんでした');
       }
     });
     box.querySelector('#agIngestBtn')?.addEventListener('click', () => {
@@ -505,7 +631,7 @@ function renderAgentViewerBody(box, node) {
       const r = ingestAgentText(ingestBox.value);
       if (r.ok) {
         playSfx('snap');
-        showToast('エージェント日課を更新しました');
+        showToast('エージェント報告を取り込みました');
         render();
       }
     });
@@ -538,7 +664,7 @@ function renderAgentInspector(box, cfg) {
     <label class="ctrl-label" style="margin-top:6px">自動同期間隔（分）</label>
     <input class="field-input" id="mfAgMin" type="number" min="1" max="240" value="${escapeAttr(String(aw.refreshMin || 15))}">
     <button class="action-btn primary" id="mfAgSync" type="button" style="width:100%;margin-top:8px">今すぐ同期を実行</button>
-    <p class="sheet-note" style="margin-top:6px">Androidの「共有 → THE MERIDIAN GAZETTE」からもチェックリストやJSONをそのまま取り込めます。</p>`;
+    <p class="sheet-note" style="margin-top:6px">盤面上の各項目をタップするとAIの報告全文が開きます。他アプリの「共有 → THE MERIDIAN GAZETTE → AI日課に取込」からも本文をそのまま格納できます。</p>`;
 
   box.querySelector('#mfAgName')?.addEventListener('input', (e) => {
     const v = e.target.value.trim() || 'MUSE';
