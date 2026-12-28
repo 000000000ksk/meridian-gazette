@@ -395,8 +395,72 @@
   const ROLL_NOTES = ['D2', 'F#2', 'A2', 'D3'];
   const Q_WHIP_NOTES = ['D4', 'F4', 'A4', 'C5', 'E5', 'G5'];
 
+  let _nativeAudioCtx = null;
+  let _nativeNoiseBuf = null;
+  function getNativeAudioCtx() {
+    try {
+      if (!_nativeAudioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        _nativeAudioCtx = new AC();
+      }
+      if (_nativeAudioCtx.state === 'suspended') {
+        _nativeAudioCtx.resume().catch(() => {});
+      }
+      return _nativeAudioCtx;
+    } catch (_) { return null; }
+  }
+  function playNativeClickSfx(kind = 'tap') {
+    const ac = getNativeAudioCtx();
+    if (!ac) return;
+    try {
+      const t = ac.currentTime;
+      const isSnap = kind === 'snap' || kind === 'q-slam' || kind === 'thud';
+      const isRoll = kind === 'roll' || kind === 'q-whip';
+      // 1) Crisp mechanical transient click
+      if (!_nativeNoiseBuf) {
+        const len = Math.floor(ac.sampleRate * 0.035);
+        _nativeNoiseBuf = ac.createBuffer(1, len, ac.sampleRate);
+        const data = _nativeNoiseBuf.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.16));
+      }
+      const src = ac.createBufferSource();
+      src.buffer = _nativeNoiseBuf;
+      const filt = ac.createBiquadFilter();
+      filt.type = 'bandpass';
+      filt.frequency.setValueAtTime(isSnap ? 1450 : (isRoll ? 2400 : 1950), t);
+      filt.Q.setValueAtTime(2.2, t);
+      const ng = ac.createGain();
+      ng.gain.setValueAtTime(isSnap ? 0.22 : (isRoll ? 0.11 : 0.16), t);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.028);
+      src.connect(filt); filt.connect(ng); ng.connect(ac.destination);
+      src.start(t);
+
+      // 2) Short wooden/letterpress body thump
+      const osc = ac.createOscillator();
+      osc.type = 'triangle';
+      const f0 = isSnap ? 210 : (isRoll ? 360 : 285);
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(f0 * 0.42, t + 0.032);
+      const og = ac.createGain();
+      og.gain.setValueAtTime(isSnap ? 0.18 : (isRoll ? 0.08 : 0.13), t);
+      og.gain.exponentialRampToValueAtTime(0.001, t + 0.034);
+      osc.connect(og); og.connect(ac.destination);
+      osc.start(t); osc.stop(t + 0.036);
+    } catch (_) {}
+  }
+
   function playSfx(kind = 'tap', stepIdx = 0) {
     if (!state.sfx) return;
+    if (kind === 'tap' || kind === 'snap' || kind === 'roll' || kind === 'thud' || kind === 'q-slam' || kind === 'q-crack' || kind === 'q-whip') {
+      playNativeClickSfx(kind);
+      try {
+        if (navigator && typeof navigator.vibrate === 'function' && (kind === 'tap' || kind === 'snap' || kind === 'q-slam')) {
+          navigator.vibrate(kind === 'q-slam' ? 16 : (kind === 'snap' ? 11 : 7));
+        }
+      } catch (_) {}
+      if (kind === 'tap' || kind === 'snap') return;
+    }
     ensureAudio().then(ok => {
       if (!ok) return;
       try {

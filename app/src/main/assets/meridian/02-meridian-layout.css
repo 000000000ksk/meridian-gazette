@@ -2768,13 +2768,12 @@
 
 /* v57: Keyboard-Top Virtual Input Dock */
 .sheet-backdrop.is-ime-docked {
-  background: rgba(18, 16, 13, 0.14) !important;
-  pointer-events: none;
+  background: rgba(18, 16, 13, 0.34) !important;
+  pointer-events: auto;
 }
 .sheet-backdrop.is-ime-docked .sheet-panel {
-  opacity: 0.22;
-  transform: translateY(16px);
-  transition: opacity 0.16s ease, transform 0.16s ease;
+  opacity: 0.78;
+  transition: opacity 0.14s ease;
 }
 .ime-dock {
   position: fixed;
@@ -2853,4 +2852,88 @@
   min-height: 76px;
   max-height: 36dvh;
   resize: none;
+}
+
+
+/* =========================================================
+   v58: TACTILE MECHANICAL PRESS FEEDBACK
+   ========================================================= */
+.sq-tile,
+.dock-btn,
+.seg-btn,
+.action-btn,
+.rss-pg-btn,
+.rss-refresh-btn,
+.wire-pill,
+.memo-add-btn,
+.memo-del,
+.edit-bar-btn,
+.ime-dock-btn {
+  transition: transform 55ms ease-out;
+  -webkit-tap-highlight-color: transparent;
+}
+.sq-tile:active,
+.dock-btn:active,
+.seg-btn:active,
+.action-btn:active,
+.rss-pg-btn:active,
+.rss-refresh-btn:active,
+.wire-pill:active,
+.memo-add-btn:active,
+.memo-del:active,
+.edit-bar-btn:active,
+.ime-dock-btn:active {
+  transform: translate3d(1px, 1.5px, 0) scale(0.965) !important;
+  box-shadow: none !important;
+}
+.memo-chk {
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+
+/* =========================================================
+   v60: TRUE BROADSHEET ARTICLE FLOW TYPOGRAPHY
+   ========================================================= */
+.art-flow-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 2px 2px 0 0;
+  -webkit-mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+}
+.art-woodcut-box.is-floated {
+  float: left;
+  margin: 2px 10px 5px 0;
+  border: 1.5px solid var(--rule-strong);
+  padding: 2px;
+  background: var(--paper-card);
+  box-shadow: 2px 2px 0 rgba(18, 16, 13, 0.22);
+}
+.art-flow-body .art-columns {
+  font-family: var(--font-jp);
+  font-size: 11.5px;
+  line-height: 1.62;
+  letter-spacing: 0.015em;
+  color: var(--ink-soft);
+  text-align: left;
+  overflow: visible;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.art-main.is-latin .art-flow-body .art-columns {
+  font-family: Georgia, 'Times New Roman', var(--font-jp), serif;
+  font-size: 12px;
+  line-height: 1.54;
+  letter-spacing: 0.005em;
+  text-align: left;
+  word-break: normal;
+  overflow-wrap: normal;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+}
+.art-main .art-headline {
+  padding-bottom: 5px;
+  margin-bottom: 2px;
 }

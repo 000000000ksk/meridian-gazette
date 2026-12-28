@@ -91,41 +91,52 @@ class MeridianBridge(
     }
 
     private fun fetchUrlInternal(urlStr: String): String {
-        val raw = urlStr.trim()
-        if (!raw.startsWith("http://") && !raw.startsWith("https://")) return ""
-        var conn: java.net.HttpURLConnection? = null
-        return try {
-            conn = (java.net.URL(raw).openConnection() as java.net.HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 5000
-                readTimeout = 6000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) MeridianGazette/34")
-                setRequestProperty("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, */*")
-            }
-            val code = conn.responseCode
-            if (code in 200..299) {
-                val maxBytes = 512 * 1024
-                val baos = ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                var total = 0
-                conn.inputStream.use { input ->
-                    while (total < maxBytes) {
-                        val n = input.read(buf, 0, minOf(buf.size, maxBytes - total))
-                        if (n <= 0) break
-                        baos.write(buf, 0, n)
-                        total += n
-                    }
+        var currentUrl = urlStr.trim()
+        if (!currentUrl.startsWith("http://") && !currentUrl.startsWith("https://")) return ""
+        val chromeUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        for (hop in 0 until 5) {
+            var conn: java.net.HttpURLConnection? = null
+            try {
+                val parsedUrl = java.net.URL(currentUrl)
+                conn = (parsedUrl.openConnection() as java.net.HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 9000
+                    readTimeout = 10000
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", chromeUa)
+                    setRequestProperty("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.9, */*;q=0.8")
+                    setRequestProperty("Accept-Language", "ja,en-US;q=0.9,en;q=0.8")
                 }
-                baos.toString(Charsets.UTF_8.name())
-            } else {
-                ""
+                val code = conn.responseCode
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                    if (loc.isEmpty()) return ""
+                    currentUrl = java.net.URL(parsedUrl, loc).toString()
+                    continue
+                }
+                if (code in 200..299) {
+                    val maxBytes = 1024 * 1024
+                    val baos = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    conn.inputStream.use { input ->
+                        while (total < maxBytes) {
+                            val n = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                            if (n <= 0) break
+                            baos.write(buf, 0, n)
+                            total += n
+                        }
+                    }
+                    return baos.toString(Charsets.UTF_8.name())
+                }
+                return ""
+            } catch (_: Throwable) {
+                return ""
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
             }
-        } catch (_: Throwable) {
-            ""
-        } finally {
-            try { conn?.disconnect() } catch (_: Throwable) {}
         }
+        return ""
     }
 
     @JavascriptInterface

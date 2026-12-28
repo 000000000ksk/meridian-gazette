@@ -752,6 +752,7 @@
           { id: nextId(), text: '読みたい記事をRSSから確認', done: false }
         ];
       }
+      cfg.items = cfg.items.filter(it => it && String(it.text || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().length > 0);
       if (!isMicro) {
         const head = document.createElement('div'); head.className = 'mod-head';
         const remain = cfg.items.filter(it => !it.done).length;
@@ -763,7 +764,6 @@
         wrap.addEventListener('pointerdown', (e) => { if (!state.isEditMode) e.stopPropagation(); });
         wrap.addEventListener('click', (e) => { if (!state.isEditMode) e.stopPropagation(); });
       }
-
       const list = document.createElement('div'); list.className = 'memo-list';
       cfg.items.forEach((it) => {
         const row = document.createElement('div');
@@ -771,18 +771,18 @@
         const chk = document.createElement('input');
         chk.type = 'checkbox'; chk.className = 'memo-chk'; chk.checked = !!it.done;
         chk.addEventListener('change', () => {
-          it.done = chk.checked; saveState(); renderBoard(false); playSfx('tap');
+          it.done = chk.checked; scheduleSaveState(150); renderBoard(false, { currentOnly: true }); playSfx('tap');
         });
         const txt = document.createElement('span');
         txt.className = 'memo-txt'; txt.textContent = it.text || '';
         txt.addEventListener('click', () => {
-          it.done = !it.done; saveState(); renderBoard(false); playSfx('tap');
+          it.done = !it.done; scheduleSaveState(150); renderBoard(false, { currentOnly: true }); playSfx('tap');
         });
         const del = document.createElement('button');
         del.type = 'button'; del.className = 'memo-del'; del.textContent = '×';
         del.addEventListener('click', () => {
           cfg.items = cfg.items.filter(x => x.id !== it.id);
-          saveState(); renderBoard(false); playSfx('snap');
+          scheduleSaveState(150); renderBoard(false, { currentOnly: true }); playSfx('snap');
         });
         row.appendChild(chk); row.appendChild(txt); row.appendChild(del);
         list.appendChild(row);
@@ -796,11 +796,13 @@
         const inp = document.createElement('input');
         inp.type = 'text'; inp.className = 'memo-input'; inp.placeholder = '電報メモを1行入力…';
         inp.setAttribute('autocomplete', 'off');
+        inp.setAttribute('aria-label', 'TELEGRAM · 電報メモ');
+        inp.dataset.imeSubmit = '1';
         const addFn = () => {
           const v = inp.value.trim();
           if (!v) return;
           cfg.items.unshift({ id: nextId(), text: v, done: false });
-          saveState(); renderBoard(false); playSfx('musica', 3);
+          saveState(); renderBoard(false, { currentOnly: true }); playSfx('musica', 3);
         };
         inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addFn(); } });
         const btn = document.createElement('button');
@@ -1241,7 +1243,7 @@
             cfg.imageUrl = rssItems[nextI].imageUrl || '';
             cfg.siteIconUrl = rssItems[nextI].siteIconUrl || cfg.siteIconUrl || '';
             cfg.pubDateMs = rssItems[nextI].pubDateMs || 0;
-            saveState(); renderBoard(false); playSfx('tap');
+            scheduleSaveState(150); renderBoard(false, { currentOnly: true }); playSfx('tap');
           });
         });
       } else {
@@ -1266,17 +1268,22 @@
     if (isLatin) hEn.setAttribute('lang', 'en');
     main.appendChild(hEn);
     if (!isCompact) {
-      const deckRow = document.createElement('div'); deckRow.className = 'art-deck-row';
-      if (w >= 230 && h >= 150) {
-        const thumbSz = Math.max(58, Math.min(92, Math.floor(Math.min(w * 0.25, h * 0.42))));
-        const wbox = document.createElement('div'); wbox.className = 'art-woodcut-box';
-        wbox.style.setProperty('--art-thumb-size', `${thumbSz}px`);
+      const deckFlow = document.createElement('div');
+      deckFlow.className = 'art-flow-body' + (isLatin ? ' is-latin-flow' : '');
+      const showThumb = (w >= 210 && h >= 145);
+      if (showThumb) {
+        const thumbW = Math.max(68, Math.min(104, Math.floor(w * 0.30)));
+        const thumbH = Math.max(58, Math.min(88, Math.floor(h * 0.38)));
+        const wbox = document.createElement('div');
+        wbox.className = 'art-woodcut-box is-floated';
+        wbox.style.width = `${thumbW}px`;
+        wbox.style.height = `${thumbH}px`;
         const curImg = (curRssItem && curRssItem.imageUrl) || cfg.imageUrl || '';
         const curIcon = (curRssItem && curRssItem.siteIconUrl) || cfg.siteIconUrl || ((typeof getFaviconUrlForLink === 'function' && (cfg.link || cfg.rssUrl)) ? getFaviconUrlForLink(cfg.link || cfg.rssUrl) : '');
         const drawFallbackSolar = () => {
           wbox.innerHTML = '';
           const cv = document.createElement('canvas');
-          drawWoodcutSolar(cv, thumbSz - 6, cfg.figSeed || 1);
+          drawWoodcutSolar(cv, Math.min(thumbW, thumbH) - 6, cfg.figSeed || 1);
           wbox.appendChild(cv);
         };
         const renderSiteIconOrSolar = () => {
@@ -1302,16 +1309,25 @@
           wbox.appendChild(im);
         } else if (curIcon) {
           renderSiteIconOrSolar();
+          if (typeof enrichArticleOgpImage === 'function' && ((curRssItem && curRssItem.link) || cfg.link)) {
+            setTimeout(() => enrichArticleOgpImage(node), 400);
+          }
         } else {
           drawFallbackSolar();
+          if (typeof enrichArticleOgpImage === 'function' && ((curRssItem && curRssItem.link) || cfg.link)) {
+            setTimeout(() => enrichArticleOgpImage(node), 400);
+          }
         }
-        deckRow.appendChild(wbox);
+        deckFlow.appendChild(wbox);
       }
       const cols = document.createElement('div');
-      cols.className = 'art-columns' + (w >= 280 ? ' is-two-col' : '') + (h >= 135 ? ' has-dropcap' : '');
+      const useTwoCol = !showThumb && w >= 380;
+      const useDropcap = !showThumb && h >= 135;
+      cols.className = 'art-columns' + (useTwoCol ? ' is-two-col' : '') + (useDropcap ? ' has-dropcap' : '');
       if (isLatin) cols.setAttribute('lang', 'en');
       cols.textContent = cfg.body || '';
-      deckRow.appendChild(cols); main.appendChild(deckRow);
+      deckFlow.appendChild(cols);
+      main.appendChild(deckFlow);
     }
     artWrap.appendChild(main);
     leafEl.appendChild(artWrap);
@@ -1428,7 +1444,7 @@
 
   // v43: Zero-Rebuild Folio DOM Cache (instant 60fps page switches + live neighbor swipe)
   const folioDomCache = new Map();
-  const FOLIO_CACHE_MAX = 8;
+  const FOLIO_CACHE_MAX = 14;
   let folioCacheRev = 1;
   let activeFolioEntry = null;
   let prewarmTimer = null;
@@ -1789,8 +1805,10 @@
 
   function renderBoard(animateGC = false, opts = null) {
     const reuseCache = Boolean(opts && opts.reuseCache && !animateGC && !state.isEditMode);
+    const currentOnly = Boolean(opts && opts.currentOnly && !animateGC);
     if (!reuseCache) {
-      invalidateFolioCache();
+      if (currentOnly) invalidateFolioCache(currentBoardKey());
+      else invalidateFolioCache();
     }
     const rect = boardWrap.getBoundingClientRect();
     const W = Math.max(240, rect.width), H = Math.max(240, rect.height);
@@ -2212,7 +2230,9 @@
         document.getElementById('viewerKicker').textContent = cfg.title || 'TELEGRAM · 三行電報';
         document.getElementById('viewerHint').textContent = '↓フリックで戻る';
         if (!Array.isArray(cfg.items)) cfg.items = [];
+        cfg.items = cfg.items.filter(it => it && String(it.text || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().length > 0);
         const renderFullMemo = () => {
+          cfg.items = cfg.items.filter(it => it && String(it.text || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().length > 0);
           viewerContent.innerHTML = `
             <div style="display:flex;flex-direction:column;gap:10px;max-width:560px;margin:0 auto">
               <div style="display:flex;gap:6px">
@@ -3687,11 +3707,18 @@
       imeDock.style.bottom = '0px';
       if (backdrop) backdrop.classList.remove('is-ime-docked');
       if (target) {
+        const activeField = (imeTextarea && imeTextarea.style.display !== 'none') ? imeTextarea : imeInput;
         if (!commit) {
           target.value = orig;
           try { target.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+        } else if (activeField) {
+          target.value = activeField.value;
+          try { target.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
         }
         try { target.dispatchEvent(new Event('change', { bubbles: true })); } catch (_) {}
+        if (commit && target.dataset && target.dataset.imeSubmit === '1' && String(target.value || '').trim()) {
+          try { target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); } catch (_) {}
+        }
       }
       if (imeInput) imeInput.blur();
       if (imeTextarea) imeTextarea.blur();
@@ -3699,18 +3726,19 @@
 
     const openImeDockFor = (el) => {
       if (!imeDock || !el || _imeSwitching) return;
-      if (el.id === 'imeDockInput' || el.id === 'imeDockTextarea' || el.id === 'concordanceInput' || el.id === 'unsealKeyInput') return;
+      if (el.id === 'imeDockInput' || el.id === 'imeDockTextarea' || el.id === 'concordanceInput' || el.id === 'unsealKeyInput' || el.id === 'telegraphInput' || (el.classList && el.classList.contains('telegraph-input')) || (el.closest && el.closest('#indexSheet'))) return;
       if (el.readOnly || el.disabled) return;
       const isTextArea = el.tagName === 'TEXTAREA';
       const isTextInput = el.tagName === 'INPUT' && /^(text|url|search|email|tel|number|)$/i.test(el.type || 'text');
       if (!isTextArea && !isTextInput) return;
       const sheetBody = el.closest && el.closest('.sheet-body');
-      if (!sheetBody) return;
+      const isInlineBoardInput = !sheetBody && el.matches && el.matches('.memo-input');
+      if (!sheetBody && !isInlineBoardInput) return;
 
       _imeSwitching = true;
       _imeTarget = el;
       _imeOrigVal = el.value || '';
-      _imeActiveBackdrop = sheetBody.closest('.sheet-backdrop');
+      _imeActiveBackdrop = sheetBody ? sheetBody.closest('.sheet-backdrop') : null;
       if (imeLabel) imeLabel.textContent = resolveImeFieldLabel(el);
 
       const activeField = isTextArea ? imeTextarea : imeInput;
@@ -3757,7 +3785,7 @@
 
     document.addEventListener('focusin', (e) => {
       const t = e.target;
-      if (t && t.closest && t.closest('.sheet-body')) {
+      if (t && ((t.closest && t.closest('.sheet-body')) || (t.matches && t.matches('.memo-input')))) {
         openImeDockFor(t);
       }
     });
@@ -5031,6 +5059,16 @@
 
   function bootMeridianApp() {
     loadState();
+    try {
+      const cleanMemoWalk = (n) => {
+        if (!n) return;
+        if (n.dir) { cleanMemoWalk(n.a); cleanMemoWalk(n.b); return; }
+        if (n.type === 'memo' && n.config && Array.isArray(n.config.items)) {
+          n.config.items = n.config.items.filter(it => it && String(it.text || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().length > 0);
+        }
+      };
+      Object.keys(state.layouts || {}).forEach(k => cleanMemoWalk(state.layouts[k]));
+    } catch (_) {}
     syncVisualTheme();
     syncShellChrome();
     syncUndoUi();

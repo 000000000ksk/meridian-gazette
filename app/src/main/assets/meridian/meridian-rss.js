@@ -100,6 +100,9 @@
     const siteIconUrl = resolveMediaUrl(feedImgEl?.textContent || '', channelLink || sourceUrl) || getFaviconUrlForLink(channelLink || sourceUrl);
 
     let nodes = Array.from(doc.querySelectorAll('item'));
+    if (nodes.length === 0) {
+      nodes = Array.from(doc.getElementsByTagName('*')).filter(el => (el.localName || el.nodeName || '').toLowerCase() === 'item');
+    }
     const isAtom = nodes.length === 0;
     if (isAtom) nodes = Array.from(doc.querySelectorAll('entry'));
     const stripHtml = (s) => decodeHtmlEntities((s || '').replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
@@ -115,7 +118,9 @@
           if (ln === 'encoded' || ln === 'content:encoded') { rawEncoded = allT[i].textContent || ''; break; }
         }
       } catch (_) {}
-      const desc = stripHtml(rawDesc || rawEncoded).slice(0, 280);
+      let desc = stripHtml(rawDesc || rawEncoded);
+      if (feedTitle && desc.startsWith(feedTitle)) desc = desc.slice(feedTitle.length).trim();
+      desc = desc.replace(/\s*(\[…\]|\[\.\.\.\]|\.\.\.|…)\s*$/g, '…').trim().slice(0, 280);
       let link = '';
       if (isAtom) {
         const lEl = el.querySelector('link[href]');
@@ -380,3 +385,49 @@
       setTimeout(() => maybeAutoRefreshDailyRss(false), 1200);
     }
   });
+
+  const _ogpCache = new Map();
+  const _ogpInFlight = new Set();
+  async function enrichArticleOgpImage(node) {
+    if (!node || !node.config) return;
+    const cfg = node.config;
+    const rssItems = Array.isArray(cfg.rssItems) && cfg.rssItems.length ? cfg.rssItems : null;
+    const idx = rssItems ? Math.max(0, Math.min(rssItems.length - 1, cfg.rssIdx || 0)) : 0;
+    const targetItem = rssItems ? rssItems[idx] : null;
+    const curImg = (targetItem && targetItem.imageUrl) || cfg.imageUrl || '';
+    const link = normalizeWebUrl((targetItem && targetItem.link) || cfg.link || '');
+    if (curImg || !link || _ogpInFlight.has(link)) return;
+    if (_ogpCache.has(link)) {
+      const cached = _ogpCache.get(link);
+      if (cached) {
+        if (targetItem) targetItem.imageUrl = cached;
+        cfg.imageUrl = cached;
+        saveState();
+      }
+      return;
+    }
+    _ogpInFlight.add(link);
+    try {
+      const html = await fetchRawTextMulti(link);
+      if (!html) { _ogpCache.set(link, ''); return; }
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(html, 'text/html');
+      const ogImg = resolveMediaUrl(
+        doc.querySelector('meta[property="og:image"]')?.getAttribute('content')
+        || doc.querySelector('meta[name="twitter:image"]')?.getAttribute('content')
+        || doc.querySelector('meta[property="og:image:url"]')?.getAttribute('content') || '',
+        link
+      );
+      _ogpCache.set(link, ogImg || '');
+      if (ogImg) {
+        if (targetItem) targetItem.imageUrl = ogImg;
+        cfg.imageUrl = ogImg;
+        saveState();
+        renderBoard(false, { currentOnly: true });
+      }
+    } catch (_) {
+      _ogpCache.set(link, '');
+    } finally {
+      _ogpInFlight.delete(link);
+    }
+  }
