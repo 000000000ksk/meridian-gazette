@@ -7,7 +7,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=EB+Garamond:ital,wght@0,400;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;700&family=Old+Standard+TT:ital,wght@0,400;0,700;1,400&family=Oswald:wght@500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,500&family=Rye&family=Shippori+Mincho:wght@500;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-<script async src="https://cdn.jsdelivr.net/npm/tone@14.8.49/build/Tone.js"></script>
 <link rel="stylesheet" href="./01-meridian-themes.css">
 <link rel="stylesheet" href="./02-meridian-layout.css">
 <script>
@@ -29,6 +28,8 @@
   } catch (e) {}
 })();
 </script>
+<style>html.is-booting .shell{opacity:0;pointer-events:none} .shell{transition:opacity .08s ease-out}</style>
+<script>document.documentElement.classList.add("is-booting");setTimeout(function(){document.documentElement.classList.remove("is-booting");},350);</script>
 </head>
 <body data-edition="prophet" data-font="prophet" data-substrate="newsprint">
 <!-- v15: Subtle Hairline Rule Engraving Filter (Typography stays razor-sharp) -->
@@ -58,9 +59,9 @@
   <header class="masthead">
     <div class="masthead-title" id="mastheadTitle">THE MERIDIAN <span class="gold-cap">G</span>AZETTE</div>
     <div class="masthead-subbar">
-      <span class="badge-inv" id="metaFolio">FOLIO 00</span>
+      <span class="badge-inv" id="metaFolio">&nbsp;</span>
       <span>◆</span>
-      <span id="metaDate">SATURDAY, DEC 26, 2026</span>
+      <span id="metaDate">&nbsp;</span>
       <span>◆</span>
       <span id="metaEditionTag">MERIDIAN EDITION</span>
     </div>
@@ -68,17 +69,17 @@
 
   <div class="edition-strip">
     <div class="edition-left">
-      <span class="inv-tag" id="stripBadge">EXCLUSIVE</span>
-      <span class="edition-section" id="editionSection">第0面：朝刊一面・罫線シェルフ</span>
+      <span class="inv-tag" id="stripBadge">&nbsp;</span>
+      <span class="edition-section" id="editionSection">&nbsp;</span>
       <span class="edition-mode-badge">組版中</span>
     </div>
     <div class="edition-right">
       <button class="wire-pill conc-trigger" id="btnConcordance" type="button" title="紙面内クイック索引（アプリ起動・計算・電報追記）">⌕</button>
       <button class="wire-pill bm-pin-btn" id="btnPinBookmark" type="button" title="現在の面をしおりに挟む / 解除">⚑</button>
       <button class="wire-pill" id="wireTimerBtn" type="button" title="タップで機械式タイマー開始/一時停止・長押しでリセット"><span class="wire-dot"></span><span id="wireTimerTxt">05:00</span></button>
-      <span id="editionModeLabel">VORTEX FOLD</span>
+      <span id="editionModeLabel">&nbsp;</span>
       <span>·</span>
-      <span id="stripClock">18:28:00</span>
+      <span id="stripClock">&nbsp;</span>
     </div>
   </div>
 
@@ -244,7 +245,7 @@
 <div class="sheet-backdrop" id="tunerSheet" aria-hidden="true">
   <div class="sheet-panel" role="dialog" aria-label="Tuner">
     <div class="sheet-header">
-      <h2 class="sheet-title">PRESS MECHANISM · 機構と銘柄 · v60</h2>
+      <h2 class="sheet-title">PRESS MECHANISM · 機構と銘柄 · v61</h2>
       <button class="sheet-close" id="closeTuner" type="button">Close</button>
     </div>
     <div class="sheet-tabs">

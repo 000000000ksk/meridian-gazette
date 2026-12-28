@@ -2753,8 +2753,6 @@
   hyphens: auto;
   -webkit-hyphens: auto;
   overflow-wrap: break-word;
-  -webkit-mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
 }
 .art-main.is-latin .art-columns.is-two-col {
   column-gap: 11px;
@@ -2900,8 +2898,6 @@
   min-height: 0;
   overflow: hidden;
   padding: 2px 2px 0 0;
-  -webkit-mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
 }
 .art-woodcut-box.is-floated {
   float: left;
@@ -2936,4 +2932,58 @@
 .art-main .art-headline {
   padding-bottom: 5px;
   margin-bottom: 2px;
+}
+
+/* v61: Crisp Broadsheet Article Fit (No Fade) + Boxed Dropcap alongside Floated Photo */
+.art-flow-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 2px 2px 2px 0;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+.art-flow-body .art-columns {
+  font-family: var(--font-jp);
+  font-size: 11.5px;
+  line-height: 1.56;
+  letter-spacing: 0.012em;
+  color: var(--ink-soft);
+  text-align: left;
+  overflow: visible;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+.art-main.is-latin .art-flow-body .art-columns {
+  font-family: Georgia, 'Times New Roman', var(--font-jp), serif;
+  font-size: 11.8px;
+  line-height: 1.50;
+  letter-spacing: 0.004em;
+  text-align: left;
+  word-break: normal;
+  overflow-wrap: break-word;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+.art-dropcap-box {
+  float: left;
+  font-family: var(--font-ornate);
+  font-size: 2.05em;
+  line-height: 0.88;
+  padding: 3px 5px 2px 4px;
+  margin: 1px 6px 1px 0;
+  color: var(--ink);
+  border: 1.5px solid var(--rule-strong);
+  background: var(--paper);
+  box-shadow: 2px 2px 0 var(--rule-strong);
+}
+.art-main.is-latin .art-dropcap-box {
+  font-size: 2.0em;
+  padding: 2px 5px 2px 4px;
+  margin: 2px 6px 1px 0;
+}
+.memo-input:focus {
+  outline: none;
 }

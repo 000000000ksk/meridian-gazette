@@ -264,7 +264,7 @@ class MainActivity : AppCompatActivity() {
             })
         } catch (_: Throwable) {}
         val bootPrefs = getSharedPreferences("meridian_boot", Context.MODE_PRIVATE)
-        val cacheEpoch = 60
+        val cacheEpoch = 61
         if (bootPrefs.getInt("cache_epoch", 0) != cacheEpoch) {
             webView.clearCache(true)
             bootPrefs.edit().putInt("cache_epoch", cacheEpoch).apply()

@@ -213,29 +213,36 @@
   }
 
   window.meridianSyncAndroid = () => {
-    const prevEd = state.edition;
-    const prevCalSig = `${androidNextEvent.granted}|${androidNextEvent.title}|${androidNextEvent.startMs}`;
-    syncAndroidNativeData();
-    syncAndroidMediaAndCalendar();
-    evaluateAutoEdition(false);
-    if (document.getElementById('indexSheet')?.classList.contains('is-open')) {
-      renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
-    }
-    const nextCalSig = `${androidNextEvent.granted}|${androidNextEvent.title}|${androidNextEvent.startMs}`;
-    const needFullRender = (state.edition !== prevEd) || (prevCalSig !== nextCalSig && Boolean(boardEl.querySelector('[data-leaf-type="almanac"]')));
-    if (needFullRender && !state.isEditMode && !state.isAnimating) {
-      renderBoard(false);
-      return;
-    }
-    // Lightweight in-place refresh on Home return (0ms rebuild, preserves folioDomCache)
-    badgeVersion++;
-    if (activeFolioEntry) syncEntryBadgesIfNeeded(activeFolioEntry);
-    refreshPhonographWidgetsInPlace();
-    refreshDispatchWidgetsInPlace();
-    refreshGaugeWidgetsInPlace();
-    if (typeof updateBulletinStrip === 'function') updateBulletinStrip();
+    // Instant 0ms visual cleanup on Home return
+    document.querySelectorAll('.is-pressed').forEach(el => el.classList.remove('is-pressed'));
     updateLiveClocks();
     syncBoardMediaPlayback();
+    // Defer Binder IPC by 1 frame so Home animation lands at 60fps with zero jank
+    requestAnimationFrame(() => {
+      const prevEd = state.edition;
+      const prevCalSig = `${androidNextEvent.granted}|${androidNextEvent.title}|${androidNextEvent.startMs}`;
+      syncAndroidNativeData();
+      syncAndroidMediaAndCalendar();
+      evaluateAutoEdition(false);
+      if (document.getElementById('indexSheet')?.classList.contains('is-open')) {
+        renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+      }
+      const nextCalSig = `${androidNextEvent.granted}|${androidNextEvent.title}|${androidNextEvent.startMs}`;
+      const needFullRender = (state.edition !== prevEd) || (prevCalSig !== nextCalSig && Boolean(boardEl.querySelector('[data-leaf-type="almanac"]')));
+      if (needFullRender && !state.isEditMode && !state.isAnimating) {
+        renderBoard(false);
+        return;
+      }
+      badgeVersion++;
+      if (activeFolioEntry) {
+        syncEntryBadgesIfNeeded(activeFolioEntry);
+        hydrateLazyIconsInContainer(activeFolioEntry.el);
+      }
+      refreshPhonographWidgetsInPlace();
+      refreshDispatchWidgetsInPlace();
+      refreshGaugeWidgetsInPlace();
+      if (typeof updateBulletinStrip === 'function') updateBulletinStrip();
+    });
   };
 
   window.meridianOnPackagesChanged = () => {
@@ -799,7 +806,9 @@
         inp.setAttribute('aria-label', 'TELEGRAM · 電報メモ');
         inp.dataset.imeSubmit = '1';
         const addFn = () => {
-          const v = inp.value.trim();
+          const v = String(inp.value || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+          inp.value = '';
+          try { inp.blur(); } catch (_) {}
           if (!v) return;
           cfg.items.unshift({ id: nextId(), text: v, done: false });
           saveState(); renderBoard(false, { currentOnly: true }); playSfx('musica', 3);
@@ -1322,12 +1331,68 @@
       }
       const cols = document.createElement('div');
       const useTwoCol = !showThumb && w >= 380;
-      const useDropcap = !showThumb && h >= 135;
-      cols.className = 'art-columns' + (useTwoCol ? ' is-two-col' : '') + (useDropcap ? ' has-dropcap' : '');
+      const useDropcap = h >= 120;
+      cols.className = 'art-columns' + (useTwoCol ? ' is-two-col' : '');
       if (isLatin) cols.setAttribute('lang', 'en');
-      cols.textContent = cfg.body || '';
+      const rawBody = String(cfg.body || '').trim();
+      const textSpan = document.createElement('span');
+      textSpan.className = 'art-body-text';
+      if (useDropcap && rawBody.length >= 2) {
+        const firstCh = Array.from(rawBody)[0];
+        const restStr = Array.from(rawBody).slice(1).join('');
+        const dc = document.createElement('span');
+        dc.className = 'art-dropcap-box';
+        dc.textContent = firstCh;
+        cols.appendChild(dc);
+        textSpan.textContent = restStr;
+        cols.appendChild(textSpan);
+      } else {
+        textSpan.textContent = rawBody;
+        cols.appendChild(textSpan);
+      }
       deckFlow.appendChild(cols);
       main.appendChild(deckFlow);
+      // Also enrich short RSS snippets from article HTML in background
+      if (typeof enrichArticleOgpImage === 'function' && ((curRssItem && curRssItem.link) || cfg.link)) {
+        if (rawBody.length < 420 || /…$|\.\.\.$|\[…\]$/.test(rawBody)) {
+          setTimeout(() => enrichArticleOgpImage(node), 320);
+        }
+      }
+      // Fit text cleanly to box height without half-cut lines or translucent fade
+      requestAnimationFrame(() => {
+        if (!deckFlow.isConnected) return;
+        const availH = deckFlow.clientHeight;
+        if (!availH || availH < 24) return;
+        if (deckFlow.scrollHeight > availH + 1) {
+          cols.style.fontSize = isLatin ? '10.8px' : '10.6px';
+          cols.style.lineHeight = isLatin ? '1.44' : '1.48';
+        }
+        if (deckFlow.scrollHeight > availH + 1 && textSpan.textContent && textSpan.textContent.length > 16) {
+          const full = textSpan.textContent;
+          let lo = 12, hi = full.length, best = 12;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            let cand = full.slice(0, mid).trimEnd();
+            if (isLatin && mid < full.length) {
+              const sp = cand.lastIndexOf(' ');
+              if (sp > Math.max(10, mid - 18)) cand = cand.slice(0, sp);
+            }
+            textSpan.textContent = cand + '…';
+            if (deckFlow.scrollHeight <= availH + 1) {
+              best = mid;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          let finalStr = full.slice(0, best).trimEnd();
+          if (isLatin && best < full.length) {
+            const sp = finalStr.lastIndexOf(' ');
+            if (sp > Math.max(10, best - 18)) finalStr = finalStr.slice(0, sp);
+          }
+          textSpan.textContent = finalStr + (best < full.length ? '…' : '');
+        }
+      });
     }
     artWrap.appendChild(main);
     leafEl.appendChild(artWrap);
@@ -3716,12 +3781,14 @@
           try { target.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
         }
         try { target.dispatchEvent(new Event('change', { bubbles: true })); } catch (_) {}
-        if (commit && target.dataset && target.dataset.imeSubmit === '1' && String(target.value || '').trim()) {
+        if (commit && target.dataset && target.dataset.imeSubmit === '1' && String(target.value || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim()) {
           try { target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); } catch (_) {}
+          target.value = '';
         }
+        try { target.blur(); } catch (_) {}
       }
-      if (imeInput) imeInput.blur();
-      if (imeTextarea) imeTextarea.blur();
+      if (imeInput) { imeInput.value = ''; imeInput.blur(); }
+      if (imeTextarea) { imeTextarea.value = ''; imeTextarea.blur(); }
     };
 
     const openImeDockFor = (el) => {
@@ -3789,9 +3856,28 @@
         openImeDockFor(t);
       }
     });
+    let _imeKbWasOpen = false;
+    const onImeViewportChange = () => {
+      syncImeDockPosition();
+      if (!imeDock || !imeDock.classList.contains('is-open') || _imeSwitching) { _imeKbWasOpen = false; return; }
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const kbH = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      if (kbH > 100) _imeKbWasOpen = true;
+      else if (_imeKbWasOpen && kbH < 50) {
+        _imeKbWasOpen = false;
+        window.closeImeDock(true);
+      }
+    };
+    document.addEventListener('pointerdown', (e) => {
+      if (!imeDock || !imeDock.classList.contains('is-open') || _imeSwitching) return;
+      if (imeDock.contains(e.target)) return;
+      if (_imeTarget && _imeTarget === e.target) return;
+      window.closeImeDock(true);
+    }, true);
     if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', syncImeDockPosition);
-      window.visualViewport.addEventListener('scroll', syncImeDockPosition);
+      window.visualViewport.addEventListener('resize', onImeViewportChange);
+      window.visualViewport.addEventListener('scroll', onImeViewportChange);
     }
   })();
   function safeEvalMath(expr) {
@@ -5073,6 +5159,7 @@
     syncShellChrome();
     syncUndoUi();
     renderBoard(false);
+    document.documentElement.classList.remove('is-booting');
     if (typeof updateBulletinStrip === 'function') updateBulletinStrip();
     if (typeof updateScrapbookButtonLabel === 'function') updateScrapbookButtonLabel();
     if (typeof renderSealedAppsVaultList === 'function') renderSealedAppsVaultList();

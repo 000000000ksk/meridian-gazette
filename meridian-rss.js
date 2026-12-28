@@ -118,9 +118,11 @@
           if (ln === 'encoded' || ln === 'content:encoded') { rawEncoded = allT[i].textContent || ''; break; }
         }
       } catch (_) {}
-      let desc = stripHtml(rawDesc || rawEncoded);
+      const cleanDesc = stripHtml(rawDesc);
+      const cleanEnc = stripHtml(rawEncoded);
+      let desc = cleanEnc.length > cleanDesc.length ? cleanEnc : cleanDesc;
       if (feedTitle && desc.startsWith(feedTitle)) desc = desc.slice(feedTitle.length).trim();
-      desc = desc.replace(/\s*(\[…\]|\[\.\.\.\]|\.\.\.|…)\s*$/g, '…').trim().slice(0, 280);
+      desc = desc.replace(/\s*(\[…\]|\[\.\.\.\]|\.\.\.|…)\s*$/g, '…').trim().slice(0, 1600);
       let link = '';
       if (isAtom) {
         const lEl = el.querySelector('link[href]');
@@ -155,7 +157,7 @@
       const rawTitle = (ogTitle || doc.querySelector('title')?.textContent || '').replace(/\s+/g, ' ').trim();
       const ogDesc = doc.querySelector('meta[property="og:description"]')?.getAttribute('content')
         || doc.querySelector('meta[name="description"]')?.getAttribute('content') || '';
-      const desc = ogDesc.replace(/\s+/g, ' ').trim().slice(0, 280);
+      const desc = ogDesc.replace(/\s+/g, ' ').trim().slice(0, 1600);
       const ogImg = resolveMediaUrl(
         doc.querySelector('meta[property="og:image"]')?.getAttribute('content')
         || doc.querySelector('meta[name="twitter:image"]')?.getAttribute('content') || '',
@@ -261,7 +263,7 @@
               const parsedMs = it.pubDate ? Date.parse(it.pubDate) : 0;
               return {
                 title: decodeHtmlEntities(it.title || '').slice(0, 110),
-                desc: decodeHtmlEntities((it.description || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 280),
+                desc: decodeHtmlEntities((it.description || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 1600),
                 link: normLink,
                 imageUrl: img,
                 siteIconUrl: siteIconUrl || getFaviconUrlForLink(normLink || url),
@@ -388,6 +390,43 @@
 
   const _ogpCache = new Map();
   const _ogpInFlight = new Set();
+  const _articleBodyCache = new Map();
+  function extractLongArticleText(doc) {
+    if (!doc) return '';
+    const selectors = [
+      'article p',
+      '[itemprop="articleBody"] p',
+      'main article p',
+      '.article-body p',
+      '.entry-content p',
+      '.post-content p',
+      'main p',
+      'p'
+    ];
+    for (const sel of selectors) {
+      let nodes;
+      try { nodes = Array.from(doc.querySelectorAll(sel)); } catch (_) { nodes = []; }
+      if (!nodes.length) continue;
+      const parts = [];
+      let total = 0;
+      for (const p of nodes) {
+        const t = decodeHtmlEntities((p.textContent || '').replace(/\s+/g, ' ').trim());
+        if (t.length < 24) continue;
+        if (/^(cookie|accept|subscribe|sign in|log in|privacy|terms|copyright|all rights reserved|advertisement)/i.test(t)) continue;
+        if (parts.includes(t)) continue;
+        parts.push(t);
+        total += t.length + 1;
+        if (total >= 1500) break;
+      }
+      if (total >= 140) return parts.join(' ').slice(0, 1600);
+    }
+    const metaDesc = decodeHtmlEntities(
+      (doc.querySelector('meta[property="og:description"]')?.getAttribute('content')
+      || doc.querySelector('meta[name="description"]')?.getAttribute('content') || '').replace(/\s+/g, ' ').trim()
+    );
+    return metaDesc.slice(0, 1600);
+  }
+
   async function enrichArticleOgpImage(node) {
     if (!node || !node.config) return;
     const cfg = node.config;
@@ -395,21 +434,32 @@
     const idx = rssItems ? Math.max(0, Math.min(rssItems.length - 1, cfg.rssIdx || 0)) : 0;
     const targetItem = rssItems ? rssItems[idx] : null;
     const curImg = (targetItem && targetItem.imageUrl) || cfg.imageUrl || '';
+    const curBody = String((targetItem && targetItem.desc) || cfg.body || '').trim();
+    const needsImg = !curImg;
+    const needsBody = curBody.length < 420 || /…$|\.\.\.$|\[…\]$/.test(curBody);
     const link = normalizeWebUrl((targetItem && targetItem.link) || cfg.link || '');
-    if (curImg || !link || _ogpInFlight.has(link)) return;
-    if (_ogpCache.has(link)) {
-      const cached = _ogpCache.get(link);
-      if (cached) {
-        if (targetItem) targetItem.imageUrl = cached;
-        cfg.imageUrl = cached;
-        saveState();
+    if ((!needsImg && !needsBody) || !link || _ogpInFlight.has(link)) return;
+    if (_ogpCache.has(link) && _articleBodyCache.has(link)) {
+      let changed = false;
+      const cachedImg = _ogpCache.get(link);
+      const cachedBody = _articleBodyCache.get(link);
+      if (needsImg && cachedImg) {
+        if (targetItem) targetItem.imageUrl = cachedImg;
+        cfg.imageUrl = cachedImg;
+        changed = true;
       }
+      if (needsBody && cachedBody && cachedBody.length > curBody.length + 20) {
+        if (targetItem) targetItem.desc = cachedBody;
+        cfg.body = cachedBody;
+        changed = true;
+      }
+      if (changed) { saveState(); renderBoard(false, { currentOnly: true }); }
       return;
     }
     _ogpInFlight.add(link);
     try {
       const html = await fetchRawTextMulti(link);
-      if (!html) { _ogpCache.set(link, ''); return; }
+      if (!html) { _ogpCache.set(link, ''); _articleBodyCache.set(link, ''); return; }
       const parser = new DOMParser();
       const doc = parser.parseFromString(html, 'text/html');
       const ogImg = resolveMediaUrl(
@@ -418,15 +468,27 @@
         || doc.querySelector('meta[property="og:image:url"]')?.getAttribute('content') || '',
         link
       );
+      const longBody = extractLongArticleText(doc);
       _ogpCache.set(link, ogImg || '');
-      if (ogImg) {
+      _articleBodyCache.set(link, longBody || '');
+      let changed = false;
+      if (needsImg && ogImg) {
         if (targetItem) targetItem.imageUrl = ogImg;
         cfg.imageUrl = ogImg;
+        changed = true;
+      }
+      if (needsBody && longBody && longBody.length > curBody.length + 20) {
+        if (targetItem) targetItem.desc = longBody;
+        cfg.body = longBody;
+        changed = true;
+      }
+      if (changed) {
         saveState();
         renderBoard(false, { currentOnly: true });
       }
     } catch (_) {
       _ogpCache.set(link, '');
+      _articleBodyCache.set(link, '');
     } finally {
       _ogpInFlight.delete(link);
     }
