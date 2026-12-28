@@ -47,9 +47,14 @@
   const HAS_ANDROID_BRIDGE = typeof window.AndroidBridge !== 'undefined' && window.AndroidBridge && typeof window.AndroidBridge.launchApp === 'function';
   let androidBadges = {};
   const nativeIconCache = new Map();
+  const USE_VIRTUAL_ICON_URL = HAS_ANDROID_BRIDGE && location.hostname === 'appassets.androidplatform.net';
+  let nativeIconCacheBust = 1;
 
   function getNativeCopperplateIcon(pkg) {
     if (!HAS_ANDROID_BRIDGE || !pkg || state.nativeIcons === false) return '';
+    if (USE_VIRTUAL_ICON_URL) {
+      return `https://appassets.androidplatform.net/icons/${encodeURIComponent(pkg)}.png?v=${nativeIconCacheBust}`;
+    }
     if (typeof window.AndroidBridge.getAppIconDataUrl !== 'function') return '';
     if (nativeIconCache.has(pkg)) return nativeIconCache.get(pkg);
     try {
@@ -65,6 +70,9 @@
   const nativeIconHatchCache = new Map();
   function getNativeHatchedIcon(pkg) {
     if (!HAS_ANDROID_BRIDGE || !pkg || state.nativeIcons === false) return '';
+    if (USE_VIRTUAL_ICON_URL) {
+      return `https://appassets.androidplatform.net/icons-hatch/${encodeURIComponent(pkg)}.png?v=${nativeIconCacheBust}`;
+    }
     if (typeof window.AndroidBridge.getAppIconHatchDataUrl !== 'function') return getNativeCopperplateIcon(pkg);
     if (nativeIconHatchCache.has(pkg)) return nativeIconHatchCache.get(pkg);
     try {
@@ -115,7 +123,57 @@
     imgEl.style.transform = z > 1.005 ? `scale(${z.toFixed(3)})` : '';
   }
 
+  async function readMeridianClipboardText() {
+    try {
+      if (HAS_ANDROID_BRIDGE && window.AndroidBridge && typeof window.AndroidBridge.getClipboardText === 'function') {
+        const t = window.AndroidBridge.getClipboardText();
+        if (t && t.trim()) return t.trim();
+      }
+    } catch (_) {}
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        const t = await navigator.clipboard.readText();
+        if (t && t.trim()) return t.trim();
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function clipArticleToScrapbook(title, text, url) {
+    const cleanTitle = String(title || '').trim() || '記事の切り抜き';
+    const cleanUrl = String(url || '').trim();
+    const cleanText = String(text || '').trim().slice(0, 260);
+    if (!Array.isArray(state.scrapbook)) state.scrapbook = [];
+    const exists = state.scrapbook.some(it => (cleanUrl && it.url === cleanUrl) || (it.title === cleanTitle && it.text === cleanText));
+    if (exists) {
+      showToast('すでに切り抜き帳に保存済みです');
+      return false;
+    }
+    state.scrapbook.unshift({
+      id: 'sc_' + Date.now(),
+      title: cleanTitle,
+      text: cleanText,
+      url: cleanUrl,
+      createdAt: Date.now()
+    });
+    if (state.scrapbook.length > 80) state.scrapbook = state.scrapbook.slice(0, 80);
+    saveState();
+    if (typeof updateScrapbookButtonLabel === 'function') updateScrapbookButtonLabel();
+    playSfx('snap');
+    showToast('切り抜き帳に保存しました');
+    return true;
+  }
+
   function launchNativeOrUrl(url, label, pkgHint) {
+    try {
+      const rawUrl = normalizeWebUrl(url);
+      const uPkg = pkgHint || (rawUrl.startsWith('android-app://') ? rawUrl.slice('android-app://'.length).trim() : '');
+      if (uPkg) {
+        if (!state.appUsage || typeof state.appUsage !== 'object') state.appUsage = {};
+        state.appUsage[uPkg] = (Number(state.appUsage[uPkg]) || 0) + 1;
+        scheduleSaveState(600);
+      }
+    } catch (_) {}
     const raw = normalizeWebUrl(url);
     const checkPkg = pkgHint || (raw.startsWith('android-app://') ? raw.slice('android-app://'.length).trim() : '');
     if (typeof getActiveAppSeal === 'function') {
@@ -147,13 +205,37 @@
     return false;
   }
 
+  const APP_CATALOG_CACHE_KEY = 'meridian_app_catalog_cache_v1';
   let _androidAppsLoaded = false;
+  let _lastNativePkgSig = '';
+  function hydrateCachedAndroidAppsEarly() {
+    if (!HAS_ANDROID_BRIDGE) return;
+    try {
+      const raw = localStorage.getItem(APP_CATALOG_CACHE_KEY);
+      if (!raw) return;
+      const cached = JSON.parse(raw);
+      if (Array.isArray(cached) && cached.length) {
+        const defaultWebIds = new Set(DEFAULT_APP_CATALOG.map(a => a.id));
+        const customUserApps = APP_CATALOG.filter(a => !a.pkg && !defaultWebIds.has(a.id));
+        APP_CATALOG.length = 0;
+        APP_CATALOG.push(...customUserApps, ...cached);
+        _lastNativePkgSig = cached.map(a => a.pkg || a.id).join('|');
+      }
+    } catch (_) {}
+  }
   function syncAndroidInstalledApps(force = false) {
     if (!HAS_ANDROID_BRIDGE) return;
     if (_androidAppsLoaded && !force) return;
     try {
       const nativeApps = JSON.parse(window.AndroidBridge.getInstalledApps() || '[]');
       if (Array.isArray(nativeApps) && nativeApps.length) {
+        const nextSig = nativeApps.map(a => a.pkg || a.id).join('|');
+        try { localStorage.setItem(APP_CATALOG_CACHE_KEY, JSON.stringify(nativeApps)); } catch (_) {}
+        if (!force && _lastNativePkgSig && nextSig === _lastNativePkgSig) {
+          _androidAppsLoaded = true;
+          return;
+        }
+        _lastNativePkgSig = nextSig;
         const defaultWebIds = new Set(DEFAULT_APP_CATALOG.map(a => a.id));
         const customUserApps = APP_CATALOG.filter(a => !a.pkg && !defaultWebIds.has(a.id));
         const merged = [...customUserApps, ...nativeApps];
@@ -246,6 +328,7 @@
   };
 
   window.meridianOnPackagesChanged = () => {
+    nativeIconCacheBust++;
     nativeIconCache.clear();
     nativeIconHatchCache.clear();
     syncAndroidNativeData(true);
@@ -504,9 +587,10 @@
     if (viewer && viewer.classList.contains('is-open')) { closeViewer(); return; }
     if (document.querySelector('.sheet-backdrop.is-open')) { closeAllSheets(); return; }
     if (state.isEditMode) { setEditMode(false); return; }
-    if (state.homeResetToFirst !== false && (state.boardStack.length > 0 || state.depth > 0)) {
+    const targetHome = typeof getResolvedHomeFolio === 'function' ? getResolvedHomeFolio() : (state.homeFolio || 0);
+    if (state.homeResetToFirst !== false && (state.boardStack.length > 0 || state.depth !== targetHome)) {
       state.boardStack = [];
-      state.depth = 0;
+      state.depth = targetHome;
       renderBoard(false, { reuseCache: true });
       scheduleSaveState(250);
     }
@@ -533,11 +617,32 @@
         const it = rawItems[ri];
         if (!isAppHidden(it)) visEntries.push({ item: it, rawIdx: ri });
       }
+      const sortMode = cfg.sortMode || 'default';
+      if (sortMode === 'az') {
+        visEntries.sort((a, b) => String(a.item?.label || '').localeCompare(String(b.item?.label || ''), 'ja'));
+      } else if (sortMode === 'freq') {
+        const usage = (state.appUsage && typeof state.appUsage === 'object') ? state.appUsage : {};
+        const getCnt = (it) => {
+          const p = it?.pkg || (typeof it?.url === 'string' && it.url.startsWith('android-app://') ? it.url.slice(14) : '');
+          return Number(usage[p]) || 0;
+        };
+        visEntries.sort((a, b) => (getCnt(b.item) - getCnt(a.item)) || (a.rawIdx - b.rawIdx));
+      }
       const items = visEntries.map(e => e.item);
       if (!isMicro) {
         const head = document.createElement('div');
         head.className = 'mod-head';
-        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'RULED SHELF')}</span><span class="mod-folio-tag">${items.length} ITEMS</span>`;
+        const sortLabel = sortMode === 'az' ? 'A-Z' : (sortMode === 'freq' ? '頻度' : '標準');
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'RULED SHELF')}</span><span class="mod-head-tools"><button type="button" class="mod-head-mini-btn" title="並び順を切替（標準 / A-Z / 頻度）">${sortLabel}</button><span class="mod-folio-tag">${items.length} ITEMS</span></span>`;
+        head.querySelector('.mod-head-mini-btn')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (state.editing) return;
+          const nextMap = { default: 'az', az: 'freq', freq: 'default' };
+          cfg.sortMode = nextMap[cfg.sortMode || 'default'] || 'default';
+          saveState();
+          renderBoard(false, { currentOnly: true });
+          playSfx('snap');
+        });
         leafEl.appendChild(head);
       }
       const scroller = document.createElement('div');
@@ -579,7 +684,7 @@
         const itemPkg = item.pkg || (catMatch0 && catMatch0.pkg) || (item.url && item.url.startsWith('android-app://') ? item.url.slice('android-app://'.length).trim() : '');
         if (itemPkg) tile.dataset.pkg = itemPkg;
         const iconMap = useHatch ? nativeIconHatchCache : nativeIconCache;
-        const canSyncIcon = !useDropCap && !item.imgSrc && itemPkg && (idx < 25 || iconMap.has(itemPkg));
+        const canSyncIcon = !useDropCap && !item.imgSrc && itemPkg && (USE_VIRTUAL_ICON_URL || idx < 25 || iconMap.has(itemPkg));
         const copperIcon = canSyncIcon ? (useHatch ? getNativeHatchedIcon(itemPkg) : getNativeCopperplateIcon(itemPkg)) : '';
         const needsLazyIcon = !useDropCap && !item.imgSrc && itemPkg && state.nativeIcons !== false && HAS_ANDROID_BRIDGE && !canSyncIcon;
         if (needsLazyIcon) {
@@ -763,7 +868,20 @@
       if (!isMicro) {
         const head = document.createElement('div'); head.className = 'mod-head';
         const remain = cfg.items.filter(it => !it.done).length;
-        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.title || 'TELEGRAM · 三行電報')}</span><span class="mod-folio-tag">${remain}/${cfg.items.length}</span>`;
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.title || 'TELEGRAM · 三行電報')}</span><span class="mod-head-tools"><button type="button" class="mod-head-mini-btn" title="クリップボードから1タップ追記">貼付</button><span class="mod-folio-tag">${remain}/${cfg.items.length}</span></span>`;
+        head.querySelector('.mod-head-mini-btn')?.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (state.editing) return;
+          const clip = await readMeridianClipboardText();
+          const line = String(clip || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+          if (!line) { showToast('クリップボードが空です'); return; }
+          cfg.items.push({ id: nextId(), text: line, done: false });
+          saveState();
+          renderBoard(false, { currentOnly: true });
+          if (typeof updateBulletinStrip === 'function') updateBulletinStrip();
+          playSfx('snap');
+          showToast(`貼付追記：${line.slice(0, 28)}`);
+        });
         leafEl.appendChild(head);
       }
       const wrap = document.createElement('div'); wrap.className = 'memo-wrap';
@@ -981,6 +1099,11 @@
         playSfx('tap');
       });
       leafEl.appendChild(wrap);
+      return;
+    }
+
+    if (node.type === 'agent') {
+      if (typeof renderAgentPlate === 'function') renderAgentPlate(leafEl, node, isMicro);
       return;
     }
 
@@ -1268,6 +1391,17 @@
           refBtn.classList.remove('is-spin');
         });
       }
+      const clipBtn = document.createElement('button');
+      clipBtn.type = 'button';
+      clipBtn.className = 'mod-head-mini-btn';
+      clipBtn.textContent = '切抜';
+      clipBtn.title = 'この記事を切り抜き帳に保存';
+      clipBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (state.editing) return;
+        clipArticleToScrapbook(cfg.headline || '記事', cfg.body || '', cfg.link || cfg.feedUrl || '');
+      });
+      head.appendChild(clipBtn);
     leafEl.appendChild(head);
     const isLatin = (typeof isLatinDominantText === 'function') && isLatinDominantText(`${cfg.headline || ''} ${cfg.body || ''}`);
     const artWrap = document.createElement('div'); artWrap.className = 'art-wrap';
@@ -1509,7 +1643,7 @@
 
   // v43: Zero-Rebuild Folio DOM Cache (instant 60fps page switches + live neighbor swipe)
   const folioDomCache = new Map();
-  const FOLIO_CACHE_MAX = 14;
+  const FOLIO_CACHE_MAX = 3;
   let folioCacheRev = 1;
   let activeFolioEntry = null;
   let prewarmTimer = null;
@@ -1904,7 +2038,7 @@
     if (typeof renderBookmarkRibbonBar === 'function') renderBookmarkRibbonBar();
     document.getElementById('editionModeLabel').textContent =
       state.mech === 'instant' ? '0ms' : state.mech === 'fractal' ? 'VORTEX' : state.mech === 'spiral-roll' ? 'SPIRAL' : state.mech === 'clockwork-vortex' ? 'ESCAPE' : state.mech === 'roll-cascade' ? 'CUBE' : state.mech === 'q-cascade' ? 'QUAD' : 'ROLL';
-    document.getElementById('btnUp').disabled = (state.depth === 0 && state.boardStack.length === 0);
+    document.getElementById('btnUp').disabled = false;
   }
 
   function updateSelectionUi() {
@@ -2150,13 +2284,18 @@
   function goUpLevel() {
     if (state.boardStack.length > 0) {
       runPythagoraAndCascade(null, () => {
-        state.boardStack.pop();
+        state.boardStack = [];
         state.selectedLeafId = null;
         renderBoard(state.mech === 'gc-roll', { reuseCache: true });
       });
       return;
     }
-    if (state.depth > 0) stepRootFolio(-1, null);
+    const homeF = getResolvedHomeFolio();
+    if (state.depth !== homeF) {
+      diveToDepth(homeF, null);
+    } else {
+      openIndexSheet();
+    }
   }
 
   function openLeafViewer(originEl, node) {
@@ -2442,7 +2581,7 @@
         }));
         viewerContent.querySelector('#vDispPerm')?.addEventListener('click', () => window.AndroidBridge?.openNotificationSettings?.());
         viewerContent.querySelector('#vDispEdit')?.addEventListener('click', () => { closeViewer(); state.selectedLeafId = node.id; updateSelectionUi(); openModInspector(node.id); });
-      } else if (node.type === 'chronometer' || node.type === 'gauge' || node.type === 'tally' || node.type === 'epigraph' || node.type === 'timetable') {
+      } else if (node.type === 'chronometer' || node.type === 'gauge' || node.type === 'tally' || node.type === 'epigraph' || node.type === 'timetable' || node.type === 'agent') {
         document.getElementById('viewerKicker').textContent = MOD_NAMES[node.type] || node.type.toUpperCase();
         document.getElementById('viewerHint').textContent = '↓フリックで戻る';
         const box = document.createElement('div');
@@ -2466,6 +2605,8 @@
             const h = habits[Number(b.dataset.vtallyInc)];
             if (h) { if (!h.log) h.log = {}; h.log[todayKey] = (Number(h.log[todayKey]) || 0) + 1; saveState(); renderBoard(false); closeViewer(); }
           }));
+        } else if (node.type === 'agent') {
+          if (typeof renderAgentViewerBody === 'function') renderAgentViewerBody(box, node);
         } else if (node.type === 'timetable') {
           const manualEvs = parseManualTimetable(cfg.manualItems);
           const syncEvs = (HAS_ANDROID_BRIDGE && androidUpcomingEvents.granted && Array.isArray(androidUpcomingEvents.events))
@@ -2573,7 +2714,7 @@
   // LIVE BLOCK INSPECTOR
   // =========================================================
   let editingNode = null;
-  const MOD_NAMES = { shelf: '罫線シェルフ', article: '一面記事', clock: '天文時計', weather: '気象・気圧', photo: '写真版', portal: '階層入口（子面）', memo: '三行電報', almanac: '暦・予定', phonograph: '蓄音機', dispatch: '電信抄録（通知）', chronometer: '航海計（タイマー）', gauge: '検針盤（計器）', tally: '日課の刻み目', epigraph: '寸言・抜粋欄', timetable: '鉄道時刻表（予定）' };
+  const MOD_NAMES = { shelf: '罫線シェルフ', article: '一面記事', clock: '天文時計', weather: '気象・気圧', photo: '写真版', portal: '階層入口（子面）', memo: '三行電報', almanac: '暦・予定', phonograph: '蓄音機', dispatch: '電信抄録（通知）', chronometer: '航海計（タイマー）', gauge: '検針盤（計器）', tally: '日課の刻み目', epigraph: '寸言・抜粋欄', timetable: '鉄道時刻表（予定）', agent: 'AIエージェント日課' };
   const RULE_NAMES = { none: 'なし', horiz: '横罫線', vert: '縦罫線', grid: '方眼罫' };
 
   function openModInspector(leafId) {
@@ -3228,6 +3369,10 @@
       box.querySelector('#mfEpiEntries').addEventListener('input', (e) => { cfg.entries = e.target.value; applyAndRefresh(true); });
       return;
     }
+    if (type === 'agent') {
+      if (typeof renderAgentInspector === 'function') renderAgentInspector(box, cfg);
+      return;
+    }
     if (type === 'timetable') {
       box.innerHTML = `
         ${HAS_ANDROID_BRIDGE ? `<button class="action-btn primary" id="mfTtPerm" type="button" style="width:100%;margin-bottom:6px">Googleカレンダー連携を許可（直近5件）</button>` : ''}
@@ -3244,6 +3389,7 @@
     if (type === 'tally') return { title: 'TALLY · 日課', habits: [{ id: nextId(), name: '読書', log: {} }, { id: nextId(), name: '散歩', log: {} }, { id: nextId(), name: '単語', log: {} }, { id: nextId(), name: '水分', log: {} }] };
     if (type === 'epigraph') return { title: 'EPIGRAPH · 寸言', offset: 0, entries: '簡潔は知恵の魂である | Shakespeare\n千里の道も一歩から | 老子\nStillness is where clarity begins | Meridian' };
     if (type === 'timetable') return { manualItems: '09:00 朝刊・読書\n13:00 集中作業\n18:00 散歩・振り返り' };
+    if (type === 'agent') return { agentName: 'MUSE' };
     if (type === 'portal') {
       if (!cfg.targetId) cfg.targetId = 'sub_' + nextId();
       box.innerHTML = `<label class="ctrl-label">子階層の名称</label><input class="field-input" id="mfPortTitle" value="${escapeAttr(cfg.title || '書庫面')}"><label class="ctrl-label">副題（英語等）</label><input class="field-input" id="mfPortSub" value="${escapeAttr(cfg.subtitle || 'NESTED FOLIO ↗')}">`;
@@ -3258,7 +3404,7 @@
     if (editingNode.type === 'shelf' && !Array.isArray(editingNode.config?.items)) {
       editingNode.rules = 'horiz';
       editingNode.config = { kicker: 'RULED SHELF', hAlign: 'right', vAlign: 'bottom', sqSize: 44, items: APP_CATALOG.slice(0, 6).map(a => ({ ...a, imgSrc: '' })) };
-    } else if (['article', 'chronometer', 'tally', 'timetable', 'dispatch', 'gauge', 'epigraph'].includes(editingNode.type)) {
+    } else if (['article', 'chronometer', 'tally', 'timetable', 'dispatch', 'gauge', 'epigraph', 'agent'].includes(editingNode.type)) {
       editingNode.rules = 'none';
     }
     applyAndRefresh(); syncModInspector(); playSfx('snap');
@@ -3509,7 +3655,9 @@
     resetBoardDragVisual(true);
     const insideScroll = startTarget && startTarget.closest && startTarget.closest('.shelf-scroll, .art-body, .disp-wrap, .tally-list, .tt-list');
     if (!insideScroll && ay > ax * 1.25 && ay > 54 && dt < 520) {
-      if (dy < 0) openIndexSheet(); else openSheet('tunerSheet');
+      if (dy < 0) openIndexSheet();
+      else if (typeof openConcordance === 'function') openConcordance();
+      else openIndexSheet();
     }
   };
 
@@ -4159,8 +4307,48 @@
   }
 
 
-  function getActiveRootFolios() {
+  function migrateSubFoliosToFlat() {
+    if (state.flatMigratedV63) return;
+    try {
+      const subKeys = new Set();
+      Object.keys(state.layouts || {}).forEach(k => {
+        const m = /^(sub_[^_]+)_\d+$/.exec(k);
+        if (m) subKeys.add(m[1]);
+      });
+      if (subKeys.size > 0) {
+        let maxRoot = 4;
+        (state.extraFolios || []).forEach(n => { if (n > maxRoot) maxRoot = n; });
+        Object.keys(state.layouts || {}).forEach(k => {
+          const m = /^(\d+)_\d+$/.exec(k);
+          if (m && Number(m[1]) > maxRoot) maxRoot = Number(m[1]);
+        });
+        if (!state.folioTitles || typeof state.folioTitles !== 'object') state.folioTitles = {};
+        if (!Array.isArray(state.extraFolios)) state.extraFolios = [];
+        subKeys.forEach(sk => {
+          maxRoot++;
+          const newNum = maxRoot;
+          Object.keys(state.layouts || {}).forEach(k => {
+            if (k.startsWith(sk + '_')) {
+              const suffix = k.slice(sk.length + 1);
+              state.layouts[`${newNum}_${suffix}`] = state.layouts[k];
+              delete state.layouts[k];
+            }
+          });
+          if (!state.extraFolios.includes(newNum)) state.extraFolios.push(newNum);
+          state.folioTitles[String(newNum)] = `第${newNum}面：昇格別刷り`;
+        });
+      }
+      state.boardStack = [];
+      state.flatMigratedV63 = true;
+      saveState();
+    } catch (_) {
+      state.flatMigratedV63 = true;
+    }
+  }
+
+  function getActiveRootFolios(includeHidden = false) {
     const del = new Set(Array.isArray(state.deletedFolios) ? state.deletedFolios : []);
+    const hid = new Set(includeHidden ? [] : (Array.isArray(state.hiddenFolios) ? state.hiddenFolios : []));
     const set = new Set([0, 1, 2, 3, 4]);
     (Array.isArray(state.extraFolios) ? state.extraFolios : []).forEach(n => { if (n > 0) set.add(n); });
     Object.keys(state.layouts || {}).forEach(k => {
@@ -4169,7 +4357,68 @@
     });
     if (state.depth > 0 && !del.has(state.depth)) set.add(state.depth);
     del.forEach(n => { if (n > 0) set.delete(n); });
-    return Array.from(set).sort((a, b) => a - b);
+    const allArr = Array.from(set);
+    const order = Array.isArray(state.folioOrder) ? state.folioOrder : [];
+    const ordered = [];
+    order.forEach(n => { if (set.has(n) && !ordered.includes(n)) ordered.push(n); });
+    allArr.sort((a, b) => a - b).forEach(n => { if (!ordered.includes(n)) ordered.push(n); });
+    if (includeHidden) return ordered;
+    const vis = ordered.filter(n => !hid.has(n));
+    return vis.length ? vis : ordered.slice(0, 1);
+  }
+
+  function getResolvedHomeFolio() {
+    const vis = getActiveRootFolios(false);
+    if (state.autoFolioSchedule) {
+      const hr = new Date().getHours();
+      const cand = hr >= 5 && hr < 12 ? (state.homeFolioMorning ?? 0) : (hr >= 12 && hr < 19 ? (state.homeFolioDay ?? 0) : (state.homeFolioNight ?? 0));
+      if (vis.includes(cand)) return cand;
+    }
+    const pinned = typeof state.homeFolio === 'number' ? state.homeFolio : 0;
+    return vis.includes(pinned) ? pinned : (vis[0] ?? 0);
+  }
+
+  function moveFolioInOrder(folioNum, delta) {
+    const all = getActiveRootFolios(true);
+    const idx = all.indexOf(folioNum);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= all.length) return;
+    const copy = all.slice();
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(nextIdx, 0, moved);
+    state.folioOrder = copy;
+    folioCacheRev++;
+    saveState();
+    renderBoard(false);
+    renderFolioTree();
+    playSfx('snap');
+  }
+
+  function duplicateRootFolio(srcNum) {
+    const all = getActiveRootFolios(true);
+    const maxNum = all.reduce((m, n) => Math.max(m, n), 4);
+    const newNum = maxNum + 1;
+    const srcPrefix = `${srcNum}_`;
+    Object.keys(state.layouts || {}).forEach(k => {
+      if (k.startsWith(srcPrefix)) {
+        const suffix = k.slice(srcPrefix.length);
+        try { state.layouts[`${newNum}_${suffix}`] = JSON.parse(JSON.stringify(state.layouts[k])); } catch (_) {}
+      }
+    });
+    if (!Array.isArray(state.extraFolios)) state.extraFolios = [];
+    state.extraFolios.push(newNum);
+    if (!state.folioTitles || typeof state.folioTitles !== 'object') state.folioTitles = {};
+    const baseTitle = (state.folioTitles && state.folioTitles[String(srcNum)]) || EDITION_NAMES[srcNum] || `第${srcNum}面`;
+    state.folioTitles[String(newNum)] = `${baseTitle}（複製）`;
+    const curOrder = getActiveRootFolios(true);
+    const pos = curOrder.indexOf(srcNum);
+    curOrder.splice(pos >= 0 ? pos + 1 : curOrder.length, 0, newNum);
+    state.folioOrder = curOrder.filter((v, i, a) => a.indexOf(v) === i);
+    folioCacheRev++;
+    saveState();
+    renderFolioTree();
+    playSfx('musica', 2);
+    showToast(`FOLIO ${String(srcNum).padStart(2, '0')} を複製しました（FOLIO ${String(newNum).padStart(2, '0')}）`);
   }
 
   function stepRootFolio(delta, originEl = null) {
@@ -4396,20 +4645,64 @@
       });
     }
 
-    activeRoots.forEach(i => {
+    const allRoots = getActiveRootFolios(true);
+    const hidSet = new Set(Array.isArray(state.hiddenFolios) ? state.hiddenFolios : []);
+    const homeNum = typeof state.homeFolio === 'number' ? state.homeFolio : 0;
+    allRoots.forEach((i, posIdx) => {
       const rootLeaves = collectAllLeavesForBoard(String(i), i);
+      const isHome = i === homeNum;
+      const isHid = hidSet.has(i);
+      const title = (state.folioTitles && state.folioTitles[String(i)]) || EDITION_NAMES[i] || `第${i}面：自由紙面`;
       createFolioCard({
         token: `root:${i}`,
-        deletable: i > 0,
-        badge: `FOLIO ${String(i).padStart(2, '0')}`,
-        title: EDITION_NAMES[i] || `第${i}面：無限新聞`,
+        deletable: i > 0 && !isHome,
+        badge: `FOLIO ${String(i).padStart(2, '0')}${isHid ? ' · 下書き' : ''}`,
+        title,
         leafCount: rootLeaves.length,
         boardKey: String(i),
         fallbackDepth: i,
         rootDepth: i,
         stack: [],
       });
-      appendSubPortals(i, String(i), [], new Set([String(i)]), 1);
+      const card = list.lastElementChild;
+      if (card) {
+        if (isHome) card.classList.add('is-home-folio');
+        if (isHid) card.classList.add('is-hidden-folio');
+        if (isHome) {
+          const topBar = card.querySelector('.folio-card-top');
+          if (topBar) topBar.insertAdjacentHTML('beforeend', '<span class="folio-home-pill">★ 表紙</span>');
+        }
+        const ctrlRow = document.createElement('div');
+        ctrlRow.className = 'folio-reorder-row';
+        ctrlRow.innerHTML = `
+          <button class="folio-act-btn" data-fmove="-1" type="button" ${posIdx === 0 ? 'disabled' : ''} title="前へ">◀</button>
+          <button class="folio-act-btn" data-fmove="1" type="button" ${posIdx === allRoots.length - 1 ? 'disabled' : ''} title="後ろへ">▶</button>
+          <button class="folio-act-btn ${isHome ? 'is-pinned' : ''}" data-fpin="1" type="button" title="表紙に設定">★</button>
+          <button class="folio-act-btn" data-fdup="1" type="button" title="複製">複製</button>
+          <button class="folio-act-btn" data-fhide="1" type="button" ${isHome ? 'disabled' : ''} title="スワイプ列から隠す/戻す">${isHid ? '復帰' : '隠す'}</button>
+        `;
+        ctrlRow.querySelector('[data-fmove="-1"]')?.addEventListener('click', (e) => { e.stopPropagation(); moveFolioInOrder(i, -1); });
+        ctrlRow.querySelector('[data-fmove="1"]')?.addEventListener('click', (e) => { e.stopPropagation(); moveFolioInOrder(i, 1); });
+        ctrlRow.querySelector('[data-fpin="1"]')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.homeFolio = i;
+          state.hiddenFolios = (state.hiddenFolios || []).filter(x => x !== i);
+          saveState(); renderFolioTree(); playSfx('musica', 3);
+          showToast(`FOLIO ${String(i).padStart(2, '0')} を表紙（ホーム着地面）に設定しました`);
+        });
+        ctrlRow.querySelector('[data-fdup="1"]')?.addEventListener('click', (e) => { e.stopPropagation(); duplicateRootFolio(i); });
+        ctrlRow.querySelector('[data-fhide="1"]')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const curHid = new Set(Array.isArray(state.hiddenFolios) ? state.hiddenFolios : []);
+          if (curHid.has(i)) { curHid.delete(i); showToast(`FOLIO ${String(i).padStart(2, '0')} をスワイプ列に戻しました`); }
+          else { curHid.add(i); showToast(`FOLIO ${String(i).padStart(2, '0')} を下書き退避（非表示）にしました`); }
+          state.hiddenFolios = Array.from(curHid);
+          folioCacheRev++;
+          if (state.depth === i && curHid.has(i)) state.depth = getResolvedHomeFolio();
+          saveState(); renderBoard(false); renderFolioTree(); playSfx('tap');
+        });
+        card.appendChild(ctrlRow);
+      }
     });
 
     // Drop stale selections
@@ -4458,7 +4751,38 @@
 
   document.getElementById('btnUp').addEventListener('click', () => goUpLevel());
   document.getElementById('btnIndex').addEventListener('click', openIndexSheet);
-  document.getElementById('btnEdit').addEventListener('click', () => { setEditMode(!state.isEditMode); playSfx('snap'); if (state.isEditMode) showToast('組版ON：区画タップで編集・罫線ドラッグ可'); });
+  (() => {
+    const bEdit = document.getElementById('btnEdit');
+    if (!bEdit) return;
+    let editLpTimer = null;
+    let editLpFired = false;
+    bEdit.addEventListener('pointerdown', () => {
+      editLpFired = false;
+      if (!state.editLongPressOnly || state.isEditMode) return;
+      editLpTimer = setTimeout(() => {
+        editLpTimer = null;
+        editLpFired = true;
+        setEditMode(true);
+        playSfx('snap');
+        showToast('組版ON（長押し解除）：区画タップで編集・罫線ドラッグ可');
+      }, 450);
+    });
+    const clrEditLp = () => { if (editLpTimer) { clearTimeout(editLpTimer); editLpTimer = null; } };
+    bEdit.addEventListener('pointerup', clrEditLp);
+    bEdit.addEventListener('pointercancel', clrEditLp);
+    bEdit.addEventListener('pointerleave', clrEditLp);
+    bEdit.addEventListener('click', () => {
+      if (editLpFired) { editLpFired = false; return; }
+      if (state.editLongPressOnly && !state.isEditMode) {
+        playSfx('tap');
+        showToast('誤爆ロック中：✂ 組版 を長押しで編集開始');
+        return;
+      }
+      setEditMode(!state.isEditMode);
+      playSfx('snap');
+      if (state.isEditMode) showToast('組版ON：区画タップで編集・罫線ドラッグ可');
+    });
+  })();
   document.getElementById('btnSfx').addEventListener('click', (e) => { state.sfx = !state.sfx; e.currentTarget.classList.toggle('is-active', state.sfx); saveState(); if (state.sfx) playSfx('tap'); });
   document.getElementById('btnTuner').addEventListener('click', () => openSheet('tunerSheet'));
   document.getElementById('ebUndo').addEventListener('click', performUndo);
@@ -4502,6 +4826,9 @@
     document.documentElement.dataset.font = state.font;
     document.documentElement.dataset.substrate = state.substrate;
     document.documentElement.style.backgroundColor = '';
+    const dimFlag = state.darkDimMedia === false ? '0' : '1';
+    document.documentElement.dataset.darkDim = dimFlag;
+    document.body.dataset.darkDim = dimFlag;
     document.body.dataset.edition = state.edition;
     document.body.dataset.font = state.font;
     document.body.dataset.substrate = state.substrate;
@@ -4524,6 +4851,24 @@
       const on = state.homeResetToFirst !== false;
       btnHomeR.classList.toggle('is-active', on);
       btnHomeR.textContent = on ? 'ホーム押下: 第1面へ' : 'ホーム押下: 現在の面を維持';
+    }
+    const btnDarkDim = document.getElementById('btnToggleDarkDim');
+    if (btnDarkDim) {
+      const on = state.darkDimMedia !== false;
+      btnDarkDim.classList.toggle('is-active', on);
+      btnDarkDim.textContent = `暗色時の写真・ジャケット自動減光: ${on ? 'ON' : 'OFF'}`;
+    }
+    const btnEditLock = document.getElementById('btnToggleEditLock');
+    if (btnEditLock) {
+      const on = Boolean(state.editLongPressOnly);
+      btnEditLock.classList.toggle('is-active', on);
+      btnEditLock.textContent = `組版誤爆ロック（長押し起動）: ${on ? 'ON' : 'OFF'}`;
+    }
+    const btnAutoHome = document.getElementById('btnToggleAutoHomeFolio');
+    if (btnAutoHome) {
+      const on = Boolean(state.autoFolioSchedule);
+      btnAutoHome.classList.toggle('is-active', on);
+      btnAutoHome.textContent = `表紙の時間帯自動切替: ${on ? 'ON' : 'OFF'}`;
     }
     document.documentElement.style.setProperty('--bleed-opacity', (state.bleed / 100).toFixed(3));
 
@@ -5145,6 +5490,8 @@
 
   function bootMeridianApp() {
     loadState();
+    migrateSubFoliosToFlat();
+    hydrateCachedAndroidAppsEarly();
     try {
       const cleanMemoWalk = (n) => {
         if (!n) return;
@@ -5361,13 +5708,83 @@
     saveState(); syncVisualTheme(); playSfx('snap');
     showToast(state.homeResetToFirst ? 'ホーム押下時に第1面へ戻る設定にしました' : 'ホーム押下時に現在の面を維持する設定にしました');
   });
+  const btnDarkDimToggle = document.getElementById('btnToggleDarkDim');
+  if (btnDarkDimToggle) btnDarkDimToggle.addEventListener('click', () => {
+    state.darkDimMedia = !(state.darkDimMedia !== false);
+    saveState(); syncVisualTheme(); playSfx('snap');
+    showToast(state.darkDimMedia ? '暗色テーマ時の写真・ジャケット自動減光をONにしました' : '暗色テーマ時の写真・ジャケット自動減光をOFFにしました');
+  });
+  const btnEditLockToggle = document.getElementById('btnToggleEditLock');
+  if (btnEditLockToggle) btnEditLockToggle.addEventListener('click', () => {
+    state.editLongPressOnly = !state.editLongPressOnly;
+    saveState(); syncVisualTheme(); playSfx('snap');
+    showToast(state.editLongPressOnly ? '組版誤爆ロックをONにしました（長押しで編集開始）' : '組版誤爆ロックをOFFにしました');
+  });
+  const btnAutoHomeToggle = document.getElementById('btnToggleAutoHomeFolio');
+  if (btnAutoHomeToggle) btnAutoHomeToggle.addEventListener('click', () => {
+    state.autoFolioSchedule = !state.autoFolioSchedule;
+    if (state.autoFolioSchedule) {
+      const vis = getActiveRootFolios(false);
+      state.homeFolioMorning = vis[0] ?? 0;
+      state.homeFolioDay = vis[1] ?? vis[0] ?? 0;
+      state.homeFolioNight = vis[2] ?? vis[0] ?? 0;
+    }
+    saveState(); syncVisualTheme(); playSfx('snap');
+    showToast(state.autoFolioSchedule ? '表紙の時間帯自動切替をONにしました（朝/昼/夜で着地面を自動切替）' : '表紙の時間帯自動切替をOFFにしました');
+  });
 
   // JSON Backup & Restore (v31: Full round-trip + Pre-write schema validation)
+  function buildMeridianBackupPayload() {
+    return {
+      app: 'THE_MERIDIAN_GAZETTE',
+      version: 'v65',
+      exportedAt: new Date().toISOString(),
+      data: {
+        depth: state.depth, density: state.density, boardDensities: state.boardDensities, boardCoreModes: state.boardCoreModes, boardCoreRatios: state.boardCoreRatios, editionPresets: state.editionPresets,
+        recentApps: state.recentApps || [], indexAutoFocus: Boolean(state.indexAutoFocus), homeResetToFirst: state.homeResetToFirst !== false,
+        mech: state.mech, rollSteps: state.rollSteps, edition: state.edition, font: state.font, substrate: state.substrate, bleed: state.bleed,
+        nativeIcons: state.nativeIcons, shelfStyle: state.shelfStyle, deletedFolios: state.deletedFolios, extraFolios: state.extraFolios,
+        folioOrder: state.folioOrder, hiddenFolios: state.hiddenFolios, homeFolio: state.homeFolio, folioTitles: state.folioTitles,
+        autoFolioSchedule: Boolean(state.autoFolioSchedule), homeFolioMorning: state.homeFolioMorning, homeFolioDay: state.homeFolioDay, homeFolioNight: state.homeFolioNight,
+        darkDimMedia: state.darkDimMedia !== false, editLongPressOnly: Boolean(state.editLongPressOnly),
+        agentWire: state.agentWire || null, appUsage: state.appUsage || {}, scrapbook: state.scrapbook || [],
+        shell: state.shell, layouts: state.layouts, customApps: state.customApps
+      }
+    };
+  }
+
+  const btnShareBackupJson = document.getElementById('btnShareBackupJson');
+  if (btnShareBackupJson) btnShareBackupJson.addEventListener('click', async () => {
+    const jsonText = JSON.stringify(buildMeridianBackupPayload(), null, 2);
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (HAS_ANDROID_BRIDGE && window.AndroidBridge && typeof window.AndroidBridge.shareText === 'function') {
+      const ok = window.AndroidBridge.shareText(`THE MERIDIAN GAZETTE Backup (${stamp})`, jsonText);
+      if (ok) { playSfx('snap'); showToast('共有シートでバックアップを送出しました'); return; }
+    }
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: `THE MERIDIAN GAZETTE Backup (${stamp})`, text: jsonText });
+        playSfx('snap');
+        return;
+      } catch (_) {}
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(jsonText);
+        playSfx('snap');
+        showToast('バックアップJSONをクリップボードにコピーしました');
+        return;
+      }
+    } catch (_) {}
+    showToast('バックアップJSONの送出に失敗しました');
+  });
+
   const btnBackupJson = document.getElementById('btnBackupJson');
   if (btnBackupJson) btnBackupJson.addEventListener('click', () => {
-    const payload = {
+    const payload = buildMeridianBackupPayload();
+    const _unusedLegacy = {
       app: 'THE_MERIDIAN_GAZETTE',
-      version: 'v32',
+      version: 'v65',
       exportedAt: new Date().toISOString(),
       data: {
         depth: state.depth, density: state.density, boardDensities: state.boardDensities, boardCoreModes: state.boardCoreModes, boardCoreRatios: state.boardCoreRatios, editionPresets: state.editionPresets,

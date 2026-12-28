@@ -33,7 +33,11 @@
     botanical:  { titleHtml: 'HERBARIUM · MERIDIAN', tag: 'SPECIMEN FOLIO', badge: 'PLATE IV', font: 'classic', sub: 'topo', bleed: 11 },
     night:      { titleHtml: 'THE MERIDIAN <span class="gold-cap">N</span>IGHT', tag: 'NIGHT EDITION', badge: 'NIGHT', font: 'classic', sub: 'newsprint', bleed: 6 },
     blueprint:  { titleHtml: 'CYANOTYPE // PLAN 01', tag: 'PRUSSIAN DRAFT', badge: 'SCALE 1:1', font: 'surveyor', sub: 'blueprint', bleed: 14 },
-    obsidian:   { titleHtml: 'RELICT-0 // DARKROOM', tag: 'UV INSPECTION', badge: 'UV-365nm', font: 'cryo', sub: 'cryo-hex', bleed: 14 }
+    obsidian:   { titleHtml: 'RELICT-0 // DARKROOM', tag: 'UV INSPECTION', badge: 'UV-365nm', font: 'cryo', sub: 'cryo-hex', bleed: 14 },
+    charcoal:   { titleHtml: 'THE MERIDIAN <span class="gold-cap">C</span>HARCOAL', tag: 'CHARCOAL EDITION', badge: 'SUMI', font: 'classic', sub: 'newsprint', bleed: 5 },
+    darkroom:   { titleHtml: 'DARKROOM // SAFELIGHT', tag: 'SAFELIGHT EDITION', badge: 'DARKROOM', font: 'classic', sub: 'newsprint', bleed: 5 },
+    slate:      { titleHtml: 'NIGHT CHART // MERIDIAN', tag: 'NAUTICAL NIGHT', badge: 'CHART', font: 'surveyor', sub: 'topo', bleed: 8 },
+    celestial:  { titleHtml: 'CELESTIAL // PLANISPHERE', tag: 'STAR ATLAS', badge: 'ASTRO', font: 'surveyor', sub: 'blueprint', bleed: 9 }
   };
 
   const EDITION_NAMES = [
@@ -145,6 +149,17 @@
     shelfStyle: 'medallion', // medallion, hatching, dropcap, classifieds, classic
     deletedFolios: [],
     extraFolios: [],
+    folioOrder: [],
+    hiddenFolios: [],
+    homeFolio: 0,
+    folioTitles: {},
+    flatMigratedV63: false,
+    agentWire: null,
+    appUsage: {},
+    autoFolioSchedule: false,
+    homeFolioMorning: 0,
+    homeFolioDay: 0,
+    homeFolioNight: 0,
     hiddenApps: [],
     bookmarks: [],
     lastBriefDate: '',
@@ -165,6 +180,19 @@
       if (typeof p.shelfStyle === 'string' && ['medallion','hatching','dropcap','classifieds','classic'].includes(p.shelfStyle)) state.shelfStyle = p.shelfStyle;
       if (Array.isArray(p.deletedFolios)) state.deletedFolios = p.deletedFolios.filter(n => typeof n === 'number' && n > 0);
       if (Array.isArray(p.extraFolios)) state.extraFolios = p.extraFolios.filter(n => typeof n === 'number' && n > 0);
+      if (Array.isArray(p.folioOrder)) state.folioOrder = p.folioOrder.filter(n => typeof n === 'number' && n >= 0);
+      if (Array.isArray(p.hiddenFolios)) state.hiddenFolios = p.hiddenFolios.filter(n => typeof n === 'number' && n >= 0);
+      if (typeof p.homeFolio === 'number' && p.homeFolio >= 0) state.homeFolio = p.homeFolio;
+      if (p.folioTitles && typeof p.folioTitles === 'object') state.folioTitles = p.folioTitles;
+      if (typeof p.flatMigratedV63 === 'boolean') state.flatMigratedV63 = p.flatMigratedV63;
+      if (p.agentWire && typeof p.agentWire === 'object') state.agentWire = p.agentWire;
+      if (p.appUsage && typeof p.appUsage === 'object') state.appUsage = p.appUsage;
+      if (typeof p.autoFolioSchedule === 'boolean') state.autoFolioSchedule = p.autoFolioSchedule;
+      if (typeof p.homeFolioMorning === 'number' && p.homeFolioMorning >= 0) state.homeFolioMorning = p.homeFolioMorning;
+      if (typeof p.homeFolioDay === 'number' && p.homeFolioDay >= 0) state.homeFolioDay = p.homeFolioDay;
+      if (typeof p.homeFolioNight === 'number' && p.homeFolioNight >= 0) state.homeFolioNight = p.homeFolioNight;
+      if (typeof p.darkDimMedia === 'boolean') state.darkDimMedia = p.darkDimMedia;
+      if (typeof p.editLongPressOnly === 'boolean') state.editLongPressOnly = p.editLongPressOnly;
       if (Array.isArray(p.hiddenApps)) state.hiddenApps = p.hiddenApps.filter(x => typeof x === 'string' && x.trim());
       if (Array.isArray(p.bookmarks)) state.bookmarks = p.bookmarks.filter(b => b && typeof b.depth === 'number' && Array.isArray(b.stack)).slice(0, 3);
       if (typeof p.lastBriefDate === 'string') state.lastBriefDate = p.lastBriefDate;
@@ -395,6 +423,17 @@
         shelfStyle: state.shelfStyle,
         deletedFolios: state.deletedFolios,
         extraFolios: state.extraFolios,
+        folioOrder: state.folioOrder || [],
+        hiddenFolios: state.hiddenFolios || [],
+        homeFolio: state.homeFolio || 0,
+        folioTitles: state.folioTitles || {},
+        flatMigratedV63: Boolean(state.flatMigratedV63),
+        autoFolioSchedule: Boolean(state.autoFolioSchedule),
+        homeFolioMorning: state.homeFolioMorning ?? 0,
+        homeFolioDay: state.homeFolioDay ?? 0,
+        homeFolioNight: state.homeFolioNight ?? 0,
+        darkDimMedia: state.darkDimMedia !== false,
+        editLongPressOnly: Boolean(state.editLongPressOnly),
         hiddenApps: state.hiddenApps || [],
         bookmarks: state.bookmarks || [],
         lastBriefDate: state.lastBriefDate || '',

@@ -45,6 +45,10 @@
     } else if (mode === 'memo') {
       text = findFirstUndoneMemoText();
       tag = 'TELEGRAM';
+    } else if (mode === 'agent' && typeof getAgentBulletinAlert === 'function') {
+      const ag = getAgentBulletinAlert();
+      tag = ag.tag;
+      text = ag.text;
     } else if (mode === 'dispatch') {
       const top = androidNotifications[0];
       if (top) {
@@ -52,8 +56,12 @@
         text = [top.title, top.text].filter(Boolean).join(' — ');
       }
     } else {
-      // auto: custom text > latest notification > first undone memo
+      // auto: custom text > agent alert > latest notification > first undone memo
       text = (sh.bulletinText || '').trim();
+      if (!text && typeof getAgentBulletinAlert === 'function') {
+        const ag = getAgentBulletinAlert();
+        if (ag && ag.isAlert) { tag = ag.tag; text = ag.text; }
+      }
       if (!text && androidNotifications[0]) {
         const top = androidNotifications[0];
         tag = (top.appName || 'WIRE').slice(0, 10).toUpperCase();
@@ -989,7 +997,22 @@
       closeAllSheets();
       playSfx('snap');
     });
-    document.getElementById('btnShareToEpigraph')?.addEventListener('click', () => {
+    document.getElementById('btnShareToAgent')?.addEventListener('click', () => {
+    const t = (document.getElementById('shareInTitle')?.value || '').trim();
+    const x = (document.getElementById('shareInText')?.value || '').trim();
+    const u = (document.getElementById('shareInUrl')?.value || '').trim();
+    const payload = [x, u].filter(Boolean).join('\n') || t;
+    if (!payload) { showToast('取り込む内容が空です'); return; }
+    if (typeof ingestAgentText === 'function') {
+      const r = ingestAgentText(payload, t);
+      if (r.ok) {
+        closeAllSheets();
+        playSfx('snap');
+        showToast(r.count ? `AI日課に${r.count}件取り込みました` : 'AI日課の速報を更新しました');
+      }
+    }
+  });
+  document.getElementById('btnShareToEpigraph')?.addEventListener('click', () => {
       const d = readShareInputs();
       const body = d.text || d.title || d.url;
       if (!body) { showToast('内容が空です'); return; }

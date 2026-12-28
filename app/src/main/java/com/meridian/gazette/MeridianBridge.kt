@@ -65,6 +65,20 @@ class MeridianBridge(
         intArrayOf(15, 7, 13, 5)
     )
 
+
+    fun getIconPngBytes(packageName: String, hatched: Boolean): ByteArray? {
+        if (packageName.isBlank()) return null
+        return try {
+            val df = if (hatched) iconHatchDiskFile(packageName) else iconDiskFile(packageName)
+            if (!df.isFile || df.length() !in 16L..131072L) {
+                if (hatched) getAppIconHatchDataUrl(packageName) else getAppIconDataUrl(packageName)
+            }
+            if (df.isFile && df.length() in 16L..131072L) df.readBytes() else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun invalidatePackageIcon(packageName: String?) {
         if (packageName.isNullOrBlank()) {
             iconCache.clear()
@@ -666,6 +680,38 @@ class MeridianBridge(
         val out = pendingShareJson
         pendingShareJson = ""
         return out
+    }
+
+    @JavascriptInterface
+    fun getClipboardText(): String {
+        return try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            val clip = cm?.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                clip.getItemAt(0).coerceToText(context)?.toString()?.trim() ?: ""
+            } else ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    @JavascriptInterface
+    fun shareText(title: String, text: String): Boolean {
+        if (text.isBlank()) return false
+        return try {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, title.ifBlank { "THE MERIDIAN GAZETTE Backup" })
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(sendIntent, title.ifBlank { "バックアップを共有" }).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
 }

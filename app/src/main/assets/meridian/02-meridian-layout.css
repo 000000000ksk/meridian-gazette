@@ -2987,3 +2987,256 @@
 .memo-input:focus {
   outline: none;
 }
+
+/* v63: Flat Folio Manager Reorder / Home Pin / Draft Hidden Styles */
+.folio-card.is-hidden-folio {
+  opacity: 0.56;
+  border-style: dashed;
+}
+.folio-card.is-home-folio {
+  border-color: var(--accent-oxblood);
+  box-shadow: 0 0 0 1px var(--accent-oxblood);
+}
+.folio-home-pill {
+  display: inline-block;
+  padding: 1px 5px;
+  font-family: var(--font-cond);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  background: var(--accent-oxblood);
+  color: #f4efe3;
+}
+.folio-reorder-row {
+  display: flex;
+  gap: 3px;
+  margin-top: 2px;
+}
+.folio-reorder-row .folio-act-btn {
+  flex: 1 1 0;
+  padding: 4px 2px;
+  font-size: 10px;
+}
+.folio-act-btn.is-pinned {
+  background: var(--accent-oxblood);
+  color: #f4efe3;
+  border-color: var(--accent-oxblood);
+}
+
+/* v64: AGENT WIRE (AI Agent Daily Routine & Progress Monitor) */
+.agent-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  cursor: pointer;
+}
+.agent-top-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+}
+.agent-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border: 1px solid var(--ink);
+  font-weight: 700;
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.agent-status-pill.is-active {
+  background: var(--ink);
+  color: var(--paper);
+}
+.agent-status-pill.is-alert {
+  background: var(--accent, var(--ink));
+  color: var(--paper);
+  border-color: var(--accent, var(--ink));
+}
+.agent-sync-time {
+  margin-left: auto;
+  opacity: 0.72;
+  font-size: 8.5px;
+}
+.agent-mini-btn {
+  border: 1px solid var(--ink-soft, var(--ink));
+  background: transparent;
+  color: var(--ink);
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 5px;
+  cursor: pointer;
+}
+.agent-meter-track {
+  width: 100%;
+  height: 5px;
+  border: 1px solid var(--ink);
+  background: transparent;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.agent-meter-fill {
+  height: 100%;
+  background: var(--ink);
+  transition: width 180ms ease;
+}
+.agent-headline {
+  font-size: 10.5px;
+  line-height: 1.38;
+  opacity: 0.88;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  border-bottom: 1px dotted var(--rule, var(--ink));
+  padding-bottom: 4px;
+}
+.agent-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  overflow: hidden;
+}
+.agent-task-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px dotted rgba(128,128,128,0.28);
+  background: transparent;
+  color: var(--ink);
+  padding: 3px 2px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.agent-task-row.is-done .agent-task-title {
+  text-decoration: line-through;
+  opacity: 0.55;
+}
+.agent-task-row.is-alert .agent-task-title {
+  font-weight: 700;
+}
+.agent-task-row.is-viewer {
+  padding: 4px 0;
+  font-size: 12px;
+}
+.agent-row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.agent-check-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--ink);
+  font-size: 9px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.agent-task-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-task-row.is-viewer .agent-task-title {
+  white-space: normal;
+}
+.agent-task-time {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  opacity: 0.68;
+  flex-shrink: 0;
+}
+.agent-del-btn {
+  border: 1px solid var(--rule, var(--ink));
+  background: transparent;
+  color: var(--ink);
+  width: 24px;
+  height: 24px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.agent-empty,
+.agent-more-hint {
+  font-size: 9.5px;
+  opacity: 0.68;
+  padding: 3px 0;
+}
+.agent-viewer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid var(--ink);
+  padding-top: 6px;
+}
+.agent-log-item {
+  font-size: 11px;
+  line-height: 1.4;
+  opacity: 0.85;
+}
+.agent-log-item span {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  opacity: 0.65;
+  margin-right: 4px;
+}
+.agent-log-item.is-alert {
+  font-weight: 700;
+}
+
+/* v65: Practical Micro-Utility Header Controls */
+.mod-head-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.mod-head-mini-btn {
+  border: 1px solid var(--ink);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 5px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.mod-head-mini-btn:active {
+  background: var(--ink);
+  color: var(--paper);
+}

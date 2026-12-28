@@ -22,9 +22,9 @@
     root.dataset.edition = ed;
     root.dataset.font = ft;
     root.dataset.substrate = sb;
-    if (ed === 'night') root.style.backgroundColor = '#12100d';
-    else if (ed === 'blueprint') root.style.backgroundColor = '#112138';
-    else if (ed === 'obsidian') root.style.backgroundColor = '#0c0d10';
+    var darkMap = { night:'#12100d', blueprint:'#112138', obsidian:'#0c0f16', charcoal:'#090908', darkroom:'#0d0908', slate:'#09110e', celestial:'#070c16' };
+    if (darkMap[ed]) root.style.backgroundColor = darkMap[ed];
+    root.dataset.darkDim = (st && st.darkDimMedia === false) ? '0' : '1';
   } catch (e) {}
 })();
 </script>
@@ -128,7 +128,7 @@
   </div>
 
   <footer class="press-dock" role="toolbar" aria-label="紙面操作バー">
-    <button class="press-btn" id="btnUp" type="button" disabled><span class="press-glyph" aria-hidden="true">☜</span><span>Up</span></button>
+    <button class="press-btn" id="btnUp" type="button"><span class="press-glyph" aria-hidden="true">⌂</span><span>表紙</span></button>
     <button class="press-btn" id="btnIndex" type="button"><span class="press-glyph" aria-hidden="true">§</span><span>Index</span></button>
     <button class="press-btn" id="btnEdit" type="button"><span class="press-glyph" aria-hidden="true">✂</span><span>組版</span></button>
     <button class="press-btn is-active" id="btnSfx" type="button"><span class="press-glyph" aria-hidden="true">♪</span><span>Sfx</span></button>
@@ -202,6 +202,8 @@
           <button class="seg-btn" data-val="custom" type="button">固定・残日</button>
           <button class="seg-btn" data-val="memo" type="button">電報メモ</button>
           <button class="seg-btn" data-val="dispatch" type="button">最新通知</button>
+        
+          <button class="seg-btn" data-val="agent" type="button">AI日課</button>
         </div>
         <div class="action-grid" style="margin-top:4px">
           <input class="field-input" id="inpBulletinTag" type="text" placeholder="帯タグ (例: BULLETIN)">
@@ -234,6 +236,7 @@
         <div class="action-grid">
           <button class="action-btn" id="btnBackupJson" type="button">↓ JSONバックアップ保存</button>
           <button class="action-btn" id="btnRestoreJson" type="button">↑ JSONから復元</button>
+          <button class="action-btn" id="btnShareBackupJson" type="button" style="grid-column:1 / -1">↗ 共有シートでバックアップ送出</button>
         </div>
         <input id="inpRestoreJson" type="file" accept="application/json,.json" style="display:none">
       </div>
@@ -245,7 +248,7 @@
 <div class="sheet-backdrop" id="tunerSheet" aria-hidden="true">
   <div class="sheet-panel" role="dialog" aria-label="Tuner">
     <div class="sheet-header">
-      <h2 class="sheet-title">PRESS MECHANISM · 機構と銘柄 · v61</h2>
+      <h2 class="sheet-title">PRESS MECHANISM · 機構と銘柄 · v65</h2>
       <button class="sheet-close" id="closeTuner" type="button">Close</button>
     </div>
     <div class="sheet-tabs">
@@ -281,6 +284,12 @@
           <div class="seg-row">
             <button class="seg-btn" id="btnToggleIndexFocus" type="button">§INDEX自動キーボード: OFF</button>
             <button class="seg-btn is-active" id="btnToggleHomeReset" type="button">ホーム押下: 第1面へ</button>
+          </div>
+          <div class="seg-row" style="margin-top:4px">
+            <button class="seg-btn" id="btnToggleEditLock" type="button">組版誤爆ロック（長押し起動）: OFF</button>
+          </div>
+          <div class="seg-row" style="margin-top:4px">
+            <button class="seg-btn" id="btnToggleAutoHomeFolio" type="button">表紙の時間帯自動切替: OFF</button>
           </div>
         </div>
         <div class="ctrl-group">
@@ -335,6 +344,13 @@
             <button class="seg-btn" data-val="night" type="button">深夜版</button>
             <button class="seg-btn" data-val="blueprint" type="button">青写真</button>
             <button class="seg-btn" data-val="obsidian" type="button">黒曜UV</button>
+            <button class="seg-btn" data-val="charcoal" type="button">炭紙・墨刷り</button>
+            <button class="seg-btn" data-val="darkroom" type="button">暗室セピア</button>
+            <button class="seg-btn" data-val="slate" type="button">夜間海図</button>
+            <button class="seg-btn" data-val="celestial" type="button">濃紺天球図</button>
+          </div>
+          <div class="seg-row" style="margin-top:4px">
+            <button class="seg-btn is-active" id="btnToggleDarkDim" type="button">暗色時の写真・ジャケット自動減光: ON</button>
           </div>
         </div>
         <div class="ctrl-group">
@@ -536,6 +552,7 @@
           <button class="seg-btn" data-type="tally" type="button">日課刻目</button>
           <button class="seg-btn" data-type="epigraph" type="button">寸言抜粋</button>
           <button class="seg-btn" data-type="timetable" type="button">時刻表</button>
+          <button class="seg-btn" data-type="agent" type="button">AI日課</button>
         </div>
       </div>
       <div class="ctrl-group">
@@ -603,6 +620,7 @@
           <button class="ledger-add-btn" data-add-type="tally" type="button">＋ 日課刻目</button>
           <button class="ledger-add-btn" data-add-type="epigraph" type="button">＋ 寸言抜粋</button>
           <button class="ledger-add-btn" data-add-type="timetable" type="button">＋ 時刻表</button>
+          <button class="ledger-add-btn" data-add-type="agent" type="button">＋ AI日課</button>
         </div>
       </div>
     </div>
@@ -709,6 +727,7 @@
         <button class="action-btn primary" id="btnShareToScrapbook" type="button">切り抜き帳に保存</button>
         <button class="action-btn" id="btnShareToTelegram" type="button">電報メモに追記</button>
         <button class="action-btn" id="btnShareToEpigraph" type="button">寸言欄に追加</button>
+        <button class="action-btn" id="btnShareToAgent" type="button">AI日課に取込</button>
       </div>
     </div>
   </div>
@@ -808,6 +827,7 @@
 <script defer src="./meridian-motion.js"></script>
 <script defer src="./meridian-ui.js"></script>
 <script defer src="./meridian-rss.js"></script>
+<script defer src="./meridian-agent.js"></script>
 <script defer src="./meridian-features.js"></script>
 <script>
 (function () {

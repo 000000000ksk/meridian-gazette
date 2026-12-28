@@ -27,6 +27,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.net.URLDecoder
 
 class MainActivity : AppCompatActivity() {
 
@@ -92,13 +94,15 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Prevent white flash on launch or resume by painting newsprint paper color immediately
-        val initialPaper = Color.parseColor("#E6DCC3")
+        // v62: Prevent beige/white flash on launch or resume by restoring last active theme paper color immediately
+        val bootPrefsEarly = getSharedPreferences("meridian_boot", Context.MODE_PRIVATE)
+        val initialPaper = bootPrefsEarly.getInt("last_theme_bg", Color.parseColor("#E6DCC3"))
         window.decorView.setBackgroundColor(initialPaper)
 
         bridge = MeridianBridge(
             context = this,
             onThemeBgChanged = { colorInt ->
+                try { bootPrefsEarly.edit().putInt("last_theme_bg", colorInt).apply() } catch (_: Throwable) {}
                 runOnUiThread {
                     window.decorView.setBackgroundColor(colorInt)
                     if (::webView.isInitialized) webView.setBackgroundColor(Color.TRANSPARENT)
@@ -128,8 +132,24 @@ class MainActivity : AppCompatActivity() {
         webView.setBackgroundColor(Color.TRANSPARENT)
         setContentView(webView)
 
+        val makeIconHandler = { hatched: Boolean ->
+            WebViewAssetLoader.PathHandler { path ->
+                try {
+                    val raw = path.substringBefore('?').removeSuffix(".png")
+                    val pkg = URLDecoder.decode(raw, "UTF-8").trim()
+                    val bytes = if (pkg.isNotEmpty()) bridge.getIconPngBytes(pkg, hatched) else null
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        WebResourceResponse("image/png", null, ByteArrayInputStream(bytes)).apply {
+                            responseHeaders = mapOf("Cache-Control" to "public, max-age=604800")
+                        }
+                    } else null
+                } catch (_: Throwable) { null }
+            }
+        }
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/icons/", makeIconHandler(false))
+            .addPathHandler("/icons-hatch/", makeIconHandler(true))
             .build()
 
         webView.settings.apply {
@@ -264,7 +284,7 @@ class MainActivity : AppCompatActivity() {
             })
         } catch (_: Throwable) {}
         val bootPrefs = getSharedPreferences("meridian_boot", Context.MODE_PRIVATE)
-        val cacheEpoch = 61
+        val cacheEpoch = 65
         if (bootPrefs.getInt("cache_epoch", 0) != cacheEpoch) {
             webView.clearCache(true)
             bootPrefs.edit().putInt("cache_epoch", cacheEpoch).apply()
