@@ -868,7 +868,7 @@
       if (!isMicro) {
         const head = document.createElement('div'); head.className = 'mod-head';
         const remain = cfg.items.filter(it => !it.done).length;
-        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.title || 'TELEGRAM · 三行電報')}</span><span class="mod-head-tools"><button type="button" class="mod-head-mini-btn" title="クリップボードから1タップ追記">貼付</button><span class="mod-folio-tag">${remain}/${cfg.items.length}</span></span>`;
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.title || 'TELEGRAM · 三行電報')}</span><span class="mod-head-tools"><button type="button" class="mod-head-mini-btn" title="クリップボードから1タップ追記">CLIP</button><span class="mod-folio-tag">${remain}/${cfg.items.length}</span></span>`;
         head.querySelector('.mod-head-mini-btn')?.addEventListener('click', async (e) => {
           e.stopPropagation();
           if (state.editing) return;
@@ -933,8 +933,9 @@
         };
         inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addFn(); } });
         const btn = document.createElement('button');
-        btn.type = 'button'; btn.className = 'memo-add-btn'; btn.textContent = '貼付';
+        btn.type = 'button'; btn.className = 'memo-add-btn'; btn.textContent = '追記';
         btn.addEventListener('click', addFn);
+        inp.addEventListener('focus', () => { if (typeof window._meridianOpenImeDock === 'function') window._meridianOpenImeDock(inp); });
         bar.appendChild(inp); bar.appendChild(btn);
         wrap.appendChild(bar);
       }
@@ -1996,6 +1997,7 @@
     updateHeaderUi();
     const _vd = document.getElementById('valDensity');
     if (_vd) _vd.textContent = `${getBoardDensity()} Plates`;
+    updateHeaderUi();
     updateSelectionUi();
     syncBoardMediaPlayback();
     hydrateLazyIconsInContainer(entry.el);
@@ -2032,7 +2034,7 @@
     const f2 = String(state.depth).padStart(2, '0');
     document.getElementById('metaFolio').textContent = `FOLIO ${f2}`;
     document.getElementById('stripFolioNum').textContent = f2;
-    const baseSec = EDITION_NAMES[state.depth] || `第${state.depth}面：無限新聞`;
+    const baseSec = (state.folioTitles && state.folioTitles[String(state.depth)]) || EDITION_NAMES[state.depth] || `第${state.depth}面：無限新聞`;
     const subTrail = state.boardStack.length ? ' › ' + state.boardStack.map(b => b.title).join(' › ') : '';
     document.getElementById('editionSection').textContent = baseSec + subTrail;
     if (typeof renderBookmarkRibbonBar === 'function') renderBookmarkRibbonBar();
@@ -2301,9 +2303,19 @@
   function openLeafViewer(originEl, node) {
     if (node.type === 'portal') {
       const cfg = node.config || (node.config = {});
-      if (!cfg.targetId) cfg.targetId = 'sub_' + nextId();
-      saveState();
-      diveToSubBoard(cfg.targetId, cfg.title || 'SUB-FOLIO', originEl);
+      const redir = (state.subFolioRedirects && cfg.targetId && typeof state.subFolioRedirects[cfg.targetId] === 'number')
+        ? state.subFolioRedirects[cfg.targetId]
+        : (typeof cfg.targetFolio === 'number' ? cfg.targetFolio : null);
+      if (redir !== null && getActiveRootFolios(true).includes(redir)) {
+        state.depth = redir;
+        state.boardStack = [];
+        saveState();
+        renderBoard(false);
+        playSfx('snap');
+        return;
+      }
+      openIndexSheet('folios');
+      playSfx('tap');
       return;
     }
     runPythagoraAndCascade(originEl, () => {
@@ -3941,6 +3953,8 @@
 
     const openImeDockFor = (el) => {
       if (!imeDock || !el || _imeSwitching) return;
+      if (imeDock.classList.contains('is-open') && imeTarget === el) return;
+      if (!imeDock || !el || _imeSwitching) return;
       if (el.id === 'imeDockInput' || el.id === 'imeDockTextarea' || el.id === 'concordanceInput' || el.id === 'unsealKeyInput' || el.id === 'telegraphInput' || (el.classList && el.classList.contains('telegraph-input')) || (el.closest && el.closest('#indexSheet'))) return;
       if (el.readOnly || el.disabled) return;
       const isTextArea = el.tagName === 'TEXTAREA';
@@ -3998,6 +4012,7 @@
     if (imeConfirm) imeConfirm.addEventListener('click', () => { window.closeImeDock(true); playSfx('tap'); });
     if (imeCancel) imeCancel.addEventListener('click', () => { window.closeImeDock(false); playSfx('tap'); });
 
+    window._meridianOpenImeDock = openImeDockFor;
     document.addEventListener('focusin', (e) => {
       const t = e.target;
       if (t && ((t.closest && t.closest('.sheet-body')) || (t.matches && t.matches('.memo-input')))) {
@@ -4335,6 +4350,8 @@
             }
           });
           if (!state.extraFolios.includes(newNum)) state.extraFolios.push(newNum);
+          if (!state.subFolioRedirects || typeof state.subFolioRedirects !== 'object') state.subFolioRedirects = {};
+          state.subFolioRedirects[sk] = newNum;
           state.folioTitles[String(newNum)] = `第${newNum}面：昇格別刷り`;
         });
       }
@@ -4713,14 +4730,24 @@
     if (cnt) cnt.textContent = `${totalNodes} FOLIOS`;
   }
 
-  function openIndexSheet() {
+  function activateIndexTab(tabName = 'apps') {
+    const t = tabName === 'folios' ? 'folios' : 'apps';
+    document.querySelectorAll('[data-idx-tab]').forEach(x => x.classList.toggle('is-active', x.dataset.idxTab === t));
+    const appsEl = document.getElementById('idxTabApps');
+    const foliosEl = document.getElementById('idxTabFolios');
+    if (appsEl) appsEl.style.display = t === 'apps' ? 'flex' : 'none';
+    if (foliosEl) foliosEl.style.display = t === 'folios' ? 'flex' : 'none';
+  }
+
+  function openIndexSheet(initialTab = 'apps') {
     const inp = document.getElementById('telegraphInput');
     if (inp) inp.value = '';
     renderClassifiedDirectory('');
     document.querySelectorAll('#segFocusShift .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.ed === state.edition));
     renderFolioTree();
+    activateIndexTab(initialTab);
     openSheet('indexSheet');
-    if (state.indexAutoFocus && inp) setTimeout(() => inp.focus(), 120);
+    if (initialTab !== 'folios' && state.indexAutoFocus && inp) setTimeout(() => inp.focus(), 120);
   }
 
   // v13: EXTRA WIRE Live Activity Mechanical Timer (5:00 default)
@@ -5570,8 +5597,7 @@
   const ebLedgerBtn = document.getElementById('ebLedger');
   if (ebLedgerBtn) ebLedgerBtn.addEventListener('click', openLedgerSheet);
   document.getElementById('ebFolios')?.addEventListener('click', () => {
-    openIndexSheet();
-    document.querySelector('[data-idx-tab="tree"]')?.click();
+    openIndexSheet('folios');
   });
   document.getElementById('btnFolioSelAll')?.addEventListener('click', () => {
     document.querySelectorAll('#dirList .folio-card-chk').forEach(chk => {
