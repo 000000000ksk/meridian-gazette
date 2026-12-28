@@ -27,9 +27,13 @@
   const EDITION_META = {
     prophet:    { titleHtml: 'THE MERIDIAN <span class="gold-cap">G</span>AZETTE', tag: 'MERIDIAN EDITION', badge: 'DISPATCH', font: 'prophet', sub: 'newsprint', bleed: 8 },
     broadsheet: { titleHtml: 'The Morning Chronicle', tag: 'CHRONICLE EDITION', badge: 'MORNING', font: 'classic', sub: 'newsprint', bleed: 6 },
-    athenaeum:  { titleHtml: 'ATHENAEUM · PARNASSUS', tag: 'SURVEY FOLIO', badge: 'TOPO 1:5000', font: 'surveyor', sub: 'topo', bleed: 16 },
-    relict:     { titleHtml: 'RELICT-0 // ARCHIVE', tag: 'MONO ARCHIVE', badge: 'ARCHIVE', font: 'cryo', sub: 'cryo-hex', bleed: 18 },
-    night:      { titleHtml: 'THE MERIDIAN <span class="gold-cap">N</span>IGHT', tag: 'NIGHT EDITION', badge: 'NIGHT', font: 'classic', sub: 'newsprint', bleed: 5 }
+    athenaeum:  { titleHtml: 'ATHENAEUM · PARNASSUS', tag: 'SURVEY FOLIO', badge: 'TOPO 1:5000', font: 'surveyor', sub: 'topo', bleed: 15 },
+    relict:     { titleHtml: 'RELICT-0 // ARCHIVE', tag: 'CRYO ARCHIVE', badge: 'BAY 78°N', font: 'cryo', sub: 'cryo-hex', bleed: 16 },
+    katsuji:    { titleHtml: '経線活版新報', tag: 'KATSUJI LETTERPRESS', badge: '活版印行', font: 'classic', sub: 'newsprint', bleed: 7 },
+    botanical:  { titleHtml: 'HERBARIUM · MERIDIAN', tag: 'SPECIMEN FOLIO', badge: 'PLATE IV', font: 'classic', sub: 'topo', bleed: 11 },
+    night:      { titleHtml: 'THE MERIDIAN <span class="gold-cap">N</span>IGHT', tag: 'NIGHT EDITION', badge: 'NIGHT', font: 'classic', sub: 'newsprint', bleed: 6 },
+    blueprint:  { titleHtml: 'CYANOTYPE // PLAN 01', tag: 'PRUSSIAN DRAFT', badge: 'SCALE 1:1', font: 'surveyor', sub: 'blueprint', bleed: 14 },
+    obsidian:   { titleHtml: 'RELICT-0 // DARKROOM', tag: 'UV INSPECTION', badge: 'UV-365nm', font: 'cryo', sub: 'cryo-hex', bleed: 14 }
   };
 
   const EDITION_NAMES = [
@@ -42,6 +46,31 @@
 
   let uidCounter = 1;
   const nextId = () => `b_${Date.now().toString(36)}_${uidCounter++}`;
+
+  function decodeHtmlEntities(str) {
+    if (!str || typeof str !== 'string') return '';
+    if (str.indexOf('&') === -1) return str;
+    return str
+      .replace(/&#(\d+);/g, (_, dec) => {
+        const code = Number(dec);
+        return (code === 160) ? ' ' : (code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _);
+      })
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+        const code = parseInt(hex, 16);
+        return (code === 0xa0) ? ' ' : (code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _);
+      })
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&hellip;/gi, '…')
+      .replace(/&mdash;/gi, '—')
+      .replace(/&ndash;/gi, '–')
+      .replace(/&quot;/gi, '"')
+      .replace(/&apos;|&#39;/gi, "'")
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&amp;/gi, '&')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
 
   function createDefaultTreeForPlate(depth, plateIdx) {
     const d = FOLIO_DISPATCHES[depth % FOLIO_DISPATCHES.length];
@@ -113,9 +142,16 @@
     selectedLeafId: null,
     isAnimating: false,
     nativeIcons: true,
+    shelfStyle: 'medallion', // medallion, hatching, dropcap, classifieds, classic
     deletedFolios: [],
     extraFolios: [],
-    shell: { thumbPos: 'hidden', thumbY: 50, showMast: true, showStrip: true, showPStrip: true, compactDock: false, customTitle: '', rssUrl: '', autoEdition: false, nightStartHour: 22, morningStartHour: 6, dayEdition: 'prophet', nightFolio: -1 },
+    hiddenApps: [],
+    bookmarks: [],
+    lastBriefDate: '',
+    morningBriefEnabled: true,
+    scrapbook: [],
+    sealedApps: [],
+    shell: { thumbPos: 'hidden', thumbY: 50, showMast: true, showStrip: true, showPStrip: true, showBulletin: true, bulletinMode: 'auto', bulletinTag: 'BULLETIN', bulletinText: '', bulletinDate: '', compactDock: false, customTitle: '', rssUrl: '', autoEdition: false, nightStartHour: 22, morningStartHour: 6, dayEdition: 'prophet', nightFolio: -1 },
     layouts: {}
   };
 
@@ -126,8 +162,15 @@
       const p = JSON.parse(raw);
       if (typeof p.depth === 'number' && p.depth >= 0) state.depth = p.depth;
       if (typeof p.nativeIcons === 'boolean') state.nativeIcons = p.nativeIcons;
+      if (typeof p.shelfStyle === 'string' && ['medallion','hatching','dropcap','classifieds','classic'].includes(p.shelfStyle)) state.shelfStyle = p.shelfStyle;
       if (Array.isArray(p.deletedFolios)) state.deletedFolios = p.deletedFolios.filter(n => typeof n === 'number' && n > 0);
       if (Array.isArray(p.extraFolios)) state.extraFolios = p.extraFolios.filter(n => typeof n === 'number' && n > 0);
+      if (Array.isArray(p.hiddenApps)) state.hiddenApps = p.hiddenApps.filter(x => typeof x === 'string' && x.trim());
+      if (Array.isArray(p.bookmarks)) state.bookmarks = p.bookmarks.filter(b => b && typeof b.depth === 'number' && Array.isArray(b.stack)).slice(0, 3);
+      if (typeof p.lastBriefDate === 'string') state.lastBriefDate = p.lastBriefDate;
+      if (typeof p.morningBriefEnabled === 'boolean') state.morningBriefEnabled = p.morningBriefEnabled;
+      if (Array.isArray(p.scrapbook)) state.scrapbook = p.scrapbook.filter(x => x && (x.text || x.url)).slice(0, 80);
+      if (Array.isArray(p.sealedApps)) state.sealedApps = p.sealedApps.filter(x => x && x.key && typeof x.until === 'number' && x.until > Date.now());
       if (typeof p.density === 'number') state.density = Math.max(2, Math.min(6, p.density));
       if (p.mech) state.mech = p.mech;
       if (typeof p.rollSteps === 'number') state.rollSteps = p.rollSteps;
@@ -167,6 +210,15 @@
             }
           }
           if (n.config.sideTag === 'HYPERBOREA') n.config.sideTag = 'EDITION';
+          if (typeof n.config.headline === 'string' && n.config.headline.includes('&')) n.config.headline = decodeHtmlEntities(n.config.headline);
+          if (typeof n.config.body === 'string' && n.config.body.includes('&')) n.config.body = decodeHtmlEntities(n.config.body);
+          if (typeof n.config.kicker === 'string' && n.config.kicker.includes('&')) n.config.kicker = decodeHtmlEntities(n.config.kicker);
+          if (Array.isArray(n.config.rssItems)) {
+            n.config.rssItems.forEach(it => {
+              if (it && typeof it.title === 'string' && it.title.includes('&')) it.title = decodeHtmlEntities(it.title);
+              if (it && typeof it.desc === 'string' && it.desc.includes('&')) it.desc = decodeHtmlEntities(it.desc);
+            });
+          }
         }
       };
       Object.keys(state.layouts).forEach(k => cleanArtNode(state.layouts[k]));
@@ -183,8 +235,31 @@
   const PhotoVault = (() => {
     const DB_NAME = 'meridian_photo_vault_v1';
     const STORE = 'photos';
-    const urlCache = new Map();
+    const metaCache = new Map(); // ref -> { url, mime, isGif, isVideo, stillUrl }
     let dbPromise = null;
+
+    function inferMimeFromSrc(src) {
+      if (!src || typeof src !== 'string') return '';
+      const m = /^data:([^;,]+)/i.exec(src);
+      if (m) return m[1].toLowerCase();
+      if (/\.gif(\?|#|$)/i.test(src)) return 'image/gif';
+      if (/\.webp(\?|#|$)/i.test(src)) return 'image/webp';
+      if (/\.mp4(\?|#|$)/i.test(src)) return 'video/mp4';
+      if (/\.webm(\?|#|$)/i.test(src)) return 'video/webm';
+      if (/\.m4v(\?|#|$)/i.test(src)) return 'video/mp4';
+      return '';
+    }
+
+    function makeMeta(url, mime) {
+      const mt = String(mime || '').toLowerCase();
+      return {
+        url,
+        mime: mt,
+        isGif: mt === 'image/gif',
+        isVideo: mt.startsWith('video/'),
+        stillUrl: ''
+      };
+    }
 
     function openDb() {
       if (dbPromise) return dbPromise;
@@ -214,6 +289,7 @@
       if (!file) return '';
       const id = 'p_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
       const ref = 'idb://' + id;
+      const mime = (file.type || inferMimeFromSrc(file.name || '')).toLowerCase();
       try {
         const db = await openDb();
         await new Promise((resolve, reject) => {
@@ -223,10 +299,67 @@
           tx.onerror = () => reject(tx.error);
         });
         const objUrl = URL.createObjectURL(file);
-        urlCache.set(ref, objUrl);
+        metaCache.set(ref, makeMeta(objUrl, mime));
         return ref;
       } catch (_) {
         return await fileToDataUrl(file);
+      }
+    }
+
+    function resolveMedia(src, fallbackUrl, onReady) {
+      if (typeof onReady !== 'function') return;
+      if (!src) {
+        onReady(makeMeta(fallbackUrl || '', ''));
+        return;
+      }
+      if (!src.startsWith('idb://')) {
+        if (!metaCache.has(src)) metaCache.set(src, makeMeta(src, inferMimeFromSrc(src)));
+        onReady(metaCache.get(src));
+        return;
+      }
+      if (metaCache.has(src)) {
+        onReady(metaCache.get(src));
+        return;
+      }
+      const id = src.slice(6);
+      openDb().then(db => new Promise((resolveDb, rejectDb) => {
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).get(id);
+        req.onsuccess = () => resolveDb(req.result || null);
+        req.onerror = () => rejectDb(req.error);
+      })).then(blob => {
+        if (!blob) {
+          onReady(makeMeta(fallbackUrl || '', ''));
+          return;
+        }
+        const objUrl = URL.createObjectURL(blob);
+        const mime = (blob.type || inferMimeFromSrc(blob.name || '')).toLowerCase();
+        const meta = makeMeta(objUrl, mime);
+        metaCache.set(src, meta);
+        onReady(meta);
+      }).catch(() => {
+        onReady(makeMeta(fallbackUrl || '', ''));
+      });
+    }
+
+    function getStillFrame(src, imgEl) {
+      const meta = src ? metaCache.get(src) : null;
+      if (meta && meta.stillUrl) return meta.stillUrl;
+      if (!imgEl || !imgEl.complete || !imgEl.naturalWidth || !imgEl.naturalHeight) return '';
+      try {
+        const maxW = 420;
+        const scale = Math.min(1, maxW / imgEl.naturalWidth);
+        const cw = Math.max(1, Math.round(imgEl.naturalWidth * scale));
+        const ch = Math.max(1, Math.round(imgEl.naturalHeight * scale));
+        const c = document.createElement('canvas');
+        c.width = cw; c.height = ch;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(imgEl, 0, 0, cw, ch);
+        const still = c.toDataURL('image/jpeg', 0.82);
+        if (meta) meta.stillUrl = still;
+        return still;
+      } catch (_) {
+        return '';
       }
     }
 
@@ -236,30 +369,22 @@
         if (fallbackUrl) imgEl.src = fallbackUrl;
         return;
       }
-      if (!src.startsWith('idb://')) {
-        imgEl.src = src;
-        return;
+      if (fallbackUrl && src.startsWith('idb://') && !metaCache.has(src)) {
+        imgEl.src = fallbackUrl;
       }
-      if (urlCache.has(src)) {
-        imgEl.src = urlCache.get(src);
-        return;
-      }
-      if (fallbackUrl) imgEl.src = fallbackUrl;
-      const id = src.slice(6);
-      openDb().then(db => new Promise((resolveDb, rejectDb) => {
-        const tx = db.transaction(STORE, 'readonly');
-        const req = tx.objectStore(STORE).get(id);
-        req.onsuccess = () => resolveDb(req.result || null);
-        req.onerror = () => rejectDb(req.error);
-      })).then(blob => {
-        if (!blob) return;
-        const objUrl = URL.createObjectURL(blob);
-        urlCache.set(src, objUrl);
-        imgEl.src = objUrl;
-      }).catch(() => {});
+      resolveMedia(src, fallbackUrl, (meta) => {
+        if (!meta || !meta.url) return;
+        imgEl.src = meta.url;
+        if (meta.isGif) {
+          imgEl.dataset.animated = '1';
+          imgEl.dataset.animSrc = meta.url;
+          imgEl.dataset.vaultRef = src;
+          if (imgEl.parentElement) imgEl.parentElement.classList.add('is-animated-plate');
+        }
+      });
     }
 
-    return { saveFile, resolve };
+    return { saveFile, resolve, resolveMedia, getStillFrame };
   })();
 
   function saveState() {
@@ -267,8 +392,15 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         depth: state.depth,
         nativeIcons: state.nativeIcons,
+        shelfStyle: state.shelfStyle,
         deletedFolios: state.deletedFolios,
-        extraFolios: state.extraFolios, density: state.density, boardDensities: state.boardDensities, boardCoreModes: state.boardCoreModes, boardCoreRatios: state.boardCoreRatios, editionPresets: state.editionPresets, recentApps: state.recentApps, indexAutoFocus: state.indexAutoFocus, homeResetToFirst: state.homeResetToFirst, mech: state.mech, rollSteps: state.rollSteps, waveMs: state.waveMs,
+        extraFolios: state.extraFolios,
+        hiddenApps: state.hiddenApps || [],
+        bookmarks: state.bookmarks || [],
+        lastBriefDate: state.lastBriefDate || '',
+        morningBriefEnabled: state.morningBriefEnabled !== false,
+        scrapbook: (state.scrapbook || []).slice(0, 80),
+        sealedApps: (state.sealedApps || []).filter(x => x && typeof x.until === 'number' && x.until > Date.now()), density: state.density, boardDensities: state.boardDensities, boardCoreModes: state.boardCoreModes, boardCoreRatios: state.boardCoreRatios, editionPresets: state.editionPresets, recentApps: state.recentApps, indexAutoFocus: state.indexAutoFocus, homeResetToFirst: state.homeResetToFirst, mech: state.mech, rollSteps: state.rollSteps, waveMs: state.waveMs,
         edition: state.edition, font: state.font, substrate: state.substrate,
         tileOpacity: state.tileOpacity, bleed: state.bleed, sfx: state.sfx,
         shell: state.shell, layouts: state.layouts, apps: APP_CATALOG,
@@ -441,9 +573,43 @@
     if (u) { u.disabled = undoStack.length === 0; u.textContent = undoStack.length ? `↩ 戻す(${undoStack.length})` : '↩ 戻す'; }
     if (r) { r.disabled = redoStack.length === 0; }
   }
+  function captureUndoSnapshot() {
+    return JSON.stringify({
+      layouts: state.layouts,
+      density: state.density,
+      boardDensities: state.boardDensities,
+      boardCoreModes: state.boardCoreModes,
+      boardCoreRatios: state.boardCoreRatios,
+      deletedFolios: state.deletedFolios,
+      extraFolios: state.extraFolios,
+      edition: state.edition,
+      font: state.font,
+      substrate: state.substrate,
+      bleed: state.bleed,
+      shell: state.shell,
+      hiddenApps: Array.isArray(state.hiddenApps) ? state.hiddenApps.slice() : [],
+      selectedLeafId: state.selectedLeafId
+    });
+  }
+  function restoreUndoSnapshot(snap) {
+    state.layouts = snap.layouts || {};
+    if (snap.density) state.density = snap.density;
+    if (snap.boardDensities) state.boardDensities = snap.boardDensities;
+    if (snap.boardCoreModes) state.boardCoreModes = snap.boardCoreModes;
+    if (snap.boardCoreRatios) state.boardCoreRatios = snap.boardCoreRatios;
+    if (Array.isArray(snap.deletedFolios)) state.deletedFolios = snap.deletedFolios;
+    if (Array.isArray(snap.extraFolios)) state.extraFolios = snap.extraFolios;
+    if (snap.edition && EDITION_META[snap.edition]) state.edition = snap.edition;
+    if (snap.font) state.font = snap.font;
+    if (snap.substrate) state.substrate = snap.substrate;
+    if (typeof snap.bleed === 'number') state.bleed = snap.bleed;
+    if (snap.shell) state.shell = { ...state.shell, ...snap.shell };
+    if (Array.isArray(snap.hiddenApps)) state.hiddenApps = snap.hiddenApps.slice();
+    state.selectedLeafId = snap.selectedLeafId || null;
+  }
   function pushLayoutUndo() {
     try {
-      undoStack.push(JSON.stringify({ layouts: state.layouts, density: state.density, boardDensities: state.boardDensities, boardCoreModes: state.boardCoreModes, boardCoreRatios: state.boardCoreRatios, shell: state.shell, selectedLeafId: state.selectedLeafId }));
+      undoStack.push(captureUndoSnapshot());
       if (undoStack.length > MAX_HISTORY) undoStack.shift();
       redoStack.length = 0;
       syncUndoUi();
@@ -452,24 +618,20 @@
   function performUndo() {
     if (!undoStack.length) { showToast('これ以上戻せません'); return; }
     try {
-      redoStack.push(JSON.stringify({ layouts: state.layouts, density: state.density, boardDensities: state.boardDensities, boardCoreModes: state.boardCoreModes, boardCoreRatios: state.boardCoreRatios, shell: state.shell, selectedLeafId: state.selectedLeafId }));
+      redoStack.push(captureUndoSnapshot());
       const snap = JSON.parse(undoStack.pop());
-      state.layouts = snap.layouts || {}; if (snap.density) state.density = snap.density; if (snap.boardDensities) state.boardDensities = snap.boardDensities; if (snap.boardCoreModes) state.boardCoreModes = snap.boardCoreModes; if (snap.boardCoreRatios) state.boardCoreRatios = snap.boardCoreRatios;
-      if (snap.shell) state.shell = { ...state.shell, ...snap.shell };
-      state.selectedLeafId = snap.selectedLeafId || null;
-      saveState(); syncShellChrome(); renderBoard(false); syncUndoUi(); playSfx('snap');
+      restoreUndoSnapshot(snap);
+      saveState(); syncVisualTheme(); syncShellChrome(); renderBackingSubstrate(); renderBoard(false); syncUndoUi(); playSfx('snap');
       showToast('ひとつ前の組版に戻しました');
     } catch (_) {}
   }
   function performRedo() {
     if (!redoStack.length) return;
     try {
-      undoStack.push(JSON.stringify({ layouts: state.layouts, density: state.density, boardDensities: state.boardDensities, boardCoreModes: state.boardCoreModes, boardCoreRatios: state.boardCoreRatios, shell: state.shell, selectedLeafId: state.selectedLeafId }));
+      undoStack.push(captureUndoSnapshot());
       const snap = JSON.parse(redoStack.pop());
-      state.layouts = snap.layouts || {}; if (snap.density) state.density = snap.density; if (snap.boardDensities) state.boardDensities = snap.boardDensities; if (snap.boardCoreModes) state.boardCoreModes = snap.boardCoreModes; if (snap.boardCoreRatios) state.boardCoreRatios = snap.boardCoreRatios;
-      if (snap.shell) state.shell = { ...state.shell, ...snap.shell };
-      state.selectedLeafId = snap.selectedLeafId || null;
-      saveState(); syncShellChrome(); renderBoard(false); syncUndoUi(); playSfx('tap');
+      restoreUndoSnapshot(snap);
+      saveState(); syncVisualTheme(); syncShellChrome(); renderBackingSubstrate(); renderBoard(false); syncUndoUi(); playSfx('tap');
       showToast('組版をやり直しました');
     } catch (_) {}
   }

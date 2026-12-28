@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meridian-gazette-v37';
+const CACHE_NAME = 'meridian-gazette-v57';
 const ASSETS = [
   './',
   './index.html',
@@ -11,7 +11,9 @@ const ASSETS = [
   './meridian-state.js',
   './meridian-ink-engine.js',
   './meridian-motion.js',
-  './meridian-ui.js'
+  './meridian-ui.js',
+  './meridian-rss.js',
+  './meridian-features.js'
 ];
 
 self.addEventListener('install', (event) => {

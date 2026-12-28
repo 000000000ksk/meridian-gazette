@@ -6,11 +6,29 @@
 <title>THE MERIDIAN GAZETTE — 活版新聞・機械計器シェル</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=EB+Garamond:ital,wght@0,400;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;700&family=Old+Standard+TT:ital,wght@0,400;0,700;1,400&family=Oswald:wght@500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,500&family=Rye&family=Shippori+Mincho:wght@500;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-<script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/tone@14.8.49/build/Tone.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=EB+Garamond:ital,wght@0,400;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;700&family=Old+Standard+TT:ital,wght@0,400;0,700;1,400&family=Oswald:wght@500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,500&family=Rye&family=Shippori+Mincho:wght@500;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<script async src="https://cdn.jsdelivr.net/npm/tone@14.8.49/build/Tone.js"></script>
 <link rel="stylesheet" href="./01-meridian-themes.css">
 <link rel="stylesheet" href="./02-meridian-layout.css">
+<script>
+(function(){
+  try {
+    var raw = localStorage.getItem('shizuka_prophet_v11_state');
+    if (!raw) return;
+    var st = JSON.parse(raw);
+    var ed = st && st.edition ? st.edition : 'prophet';
+    var ft = st && st.font ? st.font : 'prophet';
+    var sb = st && st.substrate ? st.substrate : 'newsprint';
+    var root = document.documentElement;
+    root.dataset.edition = ed;
+    root.dataset.font = ft;
+    root.dataset.substrate = sb;
+    if (ed === 'night') root.style.backgroundColor = '#12100d';
+    else if (ed === 'blueprint') root.style.backgroundColor = '#112138';
+    else if (ed === 'obsidian') root.style.backgroundColor = '#0c0d10';
+  } catch (e) {}
+})();
+</script>
 </head>
 <body data-edition="prophet" data-font="prophet" data-substrate="newsprint">
 <!-- v15: Subtle Hairline Rule Engraving Filter (Typography stays razor-sharp) -->
@@ -55,6 +73,8 @@
       <span class="edition-mode-badge">組版中</span>
     </div>
     <div class="edition-right">
+      <button class="wire-pill conc-trigger" id="btnConcordance" type="button" title="紙面内クイック索引（アプリ起動・計算・電報追記）">⌕</button>
+      <button class="wire-pill bm-pin-btn" id="btnPinBookmark" type="button" title="現在の面をしおりに挟む / 解除">⚑</button>
       <button class="wire-pill" id="wireTimerBtn" type="button" title="タップで機械式タイマー開始/一時停止・長押しでリセット"><span class="wire-dot"></span><span id="wireTimerTxt">05:00</span></button>
       <span id="editionModeLabel">VORTEX FOLD</span>
       <span>·</span>
@@ -62,9 +82,29 @@
     </div>
   </div>
 
+  <div class="bulletin-strip is-hidden" id="bulletinStrip" role="button" tabindex="0" title="タップで号外帯を編集">
+    <span class="bulletin-tag" id="bulletinTag">BULLETIN</span>
+    <span class="bulletin-text" id="bulletinText"></span>
+    <span class="bulletin-meta" id="bulletinMeta"></span>
+  </div>
+
+  <nav class="bookmark-ribbon-bar is-hidden" id="bookmarkRibbonBar" aria-label="紙面のしおり"></nav>
+
+  <div class="concordance-overlay" id="concordanceOverlay" aria-hidden="true">
+    <div class="concordance-panel" role="dialog" aria-label="紙面内クイック索引">
+      <div class="concordance-input-row">
+        <span class="concordance-glyph" aria-hidden="true">⌕</span>
+        <input class="concordance-input" id="concordanceInput" type="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="アプリ名 / = 1280*1.1 (計算) / + メモ (電報追記)">
+        <button class="concordance-close" id="closeConcordance" type="button">✕</button>
+      </div>
+      <div class="concordance-results" id="concordanceResults"></div>
+    </div>
+  </div>
+
   <!-- Main Board + Unified Grid Pythagora/Cascade Stage -->
   <main class="board-wrap" id="boardWrap">
     <div class="board" id="board"></div>
+    <div class="board board-neighbor" id="boardNeighbor" aria-hidden="true"></div>
     <nav class="thumb-index is-hidden" id="thumbIndex" aria-label="紙面小口インデックス">
       <button class="thumb-tab is-active" data-depth="0" type="button">00</button>
       <button class="thumb-tab" data-depth="1" type="button">01</button>
@@ -149,6 +189,24 @@
           <button class="seg-btn is-active" data-val="1" type="button">表示</button>
           <button class="seg-btn" data-val="0" type="button">非表示</button>
         </div>
+      </div>
+      <div class="ctrl-group">
+        <div class="ctrl-label-row"><span class="ctrl-label">題字下の1行号外帯（BULLETIN）</span><span class="ctrl-val" id="valShowBulletin">表示</span></div>
+        <div class="seg-row" id="segShowBulletin">
+          <button class="seg-btn is-active" data-val="1" type="button">表示</button>
+          <button class="seg-btn" data-val="0" type="button">非表示</button>
+        </div>
+        <div class="seg-row" id="segBulletinMode" style="margin-top:4px">
+          <button class="seg-btn is-active" data-val="auto" type="button">自動</button>
+          <button class="seg-btn" data-val="custom" type="button">固定・残日</button>
+          <button class="seg-btn" data-val="memo" type="button">電報メモ</button>
+          <button class="seg-btn" data-val="dispatch" type="button">最新通知</button>
+        </div>
+        <div class="action-grid" style="margin-top:4px">
+          <input class="field-input" id="inpBulletinTag" type="text" placeholder="帯タグ (例: BULLETIN)">
+          <input class="field-input" id="inpBulletinDate" type="date" aria-label="目標日（残日数カウントダウン）">
+        </div>
+        <input class="field-input" id="inpBulletinText" type="text" placeholder="最優先タスク・見出し（空欄で自動抽出）" style="margin-top:4px">
       </div>
       <div class="ctrl-group">
         <div class="ctrl-label-row"><span class="ctrl-label">下部操作ドックの高さ</span><span class="ctrl-val" id="valDockSize">標準</span></div>
@@ -237,7 +295,7 @@
           <input class="custom-range" id="rngWave" type="range" min="16" max="110" step="4" value="56">
         </div>
         <div class="ctrl-group">
-          <div class="ctrl-label-row"><span class="ctrl-label">組版テンプレート（現在面へ一括適用）</span><span class="ctrl-val" id="valTpl">朝刊一面</span></div>
+          <div class="ctrl-label-row"><span class="ctrl-label">組版テンプレート（現在面の枠を上書き・2回押し確認）</span><span class="ctrl-val" id="valTpl">朝刊一面</span></div>
           <div class="seg-row" id="segTpl1">
             <button class="seg-btn" data-tpl="morning" type="button">朝刊一面</button>
             <button class="seg-btn" data-tpl="observatory" type="button">計器観測盤</button>
@@ -265,13 +323,29 @@
 
       <div id="tunerTabPaper" class="ctrl-group" style="gap:10px;display:none">
         <div class="ctrl-group">
-          <div class="ctrl-label-row"><span class="ctrl-label">Master Edition (一括意匠銘柄)</span><span class="ctrl-val" id="valEdition">MERIDIAN</span></div>
+          <div class="ctrl-label-row"><span class="ctrl-label">Master Edition（配色・書体のみ／組版維持）</span><span class="ctrl-val" id="valEdition">MERIDIAN</span></div>
           <div class="seg-row" id="segEdition">
             <button class="seg-btn is-active" data-val="prophet" type="button">経線新聞</button>
             <button class="seg-btn" data-val="broadsheet" type="button">正統朝刊</button>
             <button class="seg-btn" data-val="athenaeum" type="button">Athenaeum</button>
             <button class="seg-btn" data-val="relict" type="button">Relict-0</button>
+            <button class="seg-btn" data-val="katsuji" type="button">和紙活版</button>
+            <button class="seg-btn" data-val="botanical" type="button">植物標本</button>
             <button class="seg-btn" data-val="night" type="button">深夜版</button>
+            <button class="seg-btn" data-val="blueprint" type="button">青写真</button>
+            <button class="seg-btn" data-val="obsidian" type="button">黒曜UV</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <div class="ctrl-label-row"><span class="ctrl-label">APP SHELF 既定表現（各棚で個別上書き可）</span><span class="ctrl-val" id="valShelfStyle">印章メダリオン</span></div>
+          <div class="seg-row" id="segShelfStyle1">
+            <button class="seg-btn is-active" data-val="medallion" type="button">印章メダリオン</button>
+            <button class="seg-btn" data-val="hatching" type="button">45°斜線版画</button>
+            <button class="seg-btn" data-val="dropcap" type="button">装飾活字</button>
+          </div>
+          <div class="seg-row" id="segShelfStyle2" style="border-top:none">
+            <button class="seg-btn" data-val="classifieds" type="button">案内広告リスト</button>
+            <button class="seg-btn" data-val="classic" type="button">標準四角タイル</button>
           </div>
         </div>
         <div class="ctrl-group">
@@ -293,7 +367,7 @@
           </select>
         </div>
         <div class="ctrl-group">
-          <div class="ctrl-label-row"><span class="ctrl-label">EDITION PRESET（組版セット着せ替え）</span><span class="ctrl-val">1-TAP</span></div>
+          <div class="ctrl-label-row"><span class="ctrl-label">EDITION PRESET（注意：現在面の組版を上書き）</span><span class="ctrl-val">2-TAP確認</span></div>
           <div class="seg-row" id="segEditionPreset">
             <button class="seg-btn" data-edp="weekday" type="button">平日・実用版</button>
             <button class="seg-btn" data-edp="holiday" type="button">休日・画報版</button>
@@ -322,6 +396,7 @@
             <button class="seg-btn" data-val="topo" type="button">等高線</button>
             <button class="seg-btn" data-val="cryo-hex" type="button">六角UV</button>
             <button class="seg-btn" data-val="monstro" type="button">機械断面</button>
+            <button class="seg-btn" data-val="blueprint" type="button">青写真方眼</button>
           </div>
         </div>
         <div class="ctrl-group">
@@ -332,7 +407,7 @@
           <div class="ctrl-label-row"><span class="ctrl-label">Backing Intensity (裏地の濃さ)</span><span class="ctrl-val" id="valBleed">8%</span></div>
           <input class="custom-range" id="rngBleed" type="range" min="0" max="24" step="1" value="8">
         </div>
-        <button class="action-btn" id="btnResetLayout" type="button">この面の割付を初期紙面に戻す</button>
+        <button class="action-btn" id="btnResetLayout" type="button">この面の割付を初期紙面に戻す（2回押し確認）</button>
       </div>
     </div>
   </div>
@@ -383,15 +458,28 @@
           </div>
         </div>
         <div class="classified-grid" id="classifiedGrid"></div>
+        <div class="hidden-apps-box is-hidden" id="hiddenAppsSection">
+          <div class="ctrl-label-row"><span class="ctrl-label">HIDDEN TYPE · 非表示アプリ</span><span class="ctrl-val" id="hiddenAppsCount">0</span></div>
+          <div class="hidden-apps-list" id="hiddenAppsList"></div>
+        </div>
+        <div class="sealed-vault-box is-hidden" id="sealedAppsSection">
+          <div class="ctrl-label-row"><span class="ctrl-label">SEALED VAULT · 時限封印中</span><span class="ctrl-val" id="sealedAppsCount">0</span></div>
+          <div class="sealed-vault-list" id="sealedAppsList"></div>
+        </div>
       </div>
       <div id="idxTabFolios" class="ctrl-group" style="gap:10px;display:none">
+        <div class="action-grid">
+          <button class="action-btn primary" id="btnOpenMorningBrief" type="button">本日の朝刊号外を開く</button>
+          <button class="action-btn" id="btnToggleMorningBrief" type="button">毎朝の号外：ON</button>
+        </div>
+        <button class="action-btn" id="btnOpenScrapbook" type="button" style="width:100%">切り抜き帳を開く（SCRAPBOOK · 0件）</button>
         <div class="ctrl-group">
-          <div class="ctrl-label-row"><span class="ctrl-label">EDITION SHIFT (フォーカス切替)</span><span class="ctrl-val">1-TAP</span></div>
+          <div class="ctrl-label-row"><span class="ctrl-label">EDITION SHIFT（配色のみ切替／組版維持）</span><span class="ctrl-val">THEME</span></div>
           <div class="seg-row" id="segFocusShift">
-            <button class="seg-btn" data-ed="prophet" type="button">朝刊・仕事</button>
-            <button class="seg-btn" data-ed="broadsheet" type="button">夕刊・標準</button>
-            <button class="seg-btn" data-ed="athenaeum" type="button">測量・読書</button>
-            <button class="seg-btn" data-ed="relict" type="button">深夜・静寂</button>
+            <button class="seg-btn" data-ed="prophet" type="button">経線新聞</button>
+            <button class="seg-btn" data-ed="broadsheet" type="button">正統朝刊</button>
+            <button class="seg-btn" data-ed="athenaeum" type="button">Athenaeum</button>
+            <button class="seg-btn" data-ed="night" type="button">深夜版</button>
           </div>
         </div>
         <div class="ctrl-label-row"><span class="ctrl-label">FOLIO GALLERY · 版面プレビュー＆一括管理</span><span class="ctrl-val" id="valTreeCount">TREE</span></div>
@@ -415,7 +503,10 @@
   <div class="sheet-panel" role="dialog" aria-label="Block Inspector">
     <div class="sheet-header">
       <h2 class="sheet-title">区画の即時編集・罫線配置</h2>
-      <button class="sheet-close" id="closeMod" type="button">Done</button>
+      <div class="sheet-header-actions">
+        <button class="sheet-peek-btn" id="btnPeekMod" type="button" title="パネルを透かして紙面を確認">◉ 紙面</button>
+        <button class="sheet-close" id="closeMod" type="button">Done</button>
+      </div>
     </div>
     <div class="sheet-body">
       <div class="ctrl-group">
@@ -434,6 +525,16 @@
           <button class="seg-btn" data-type="memo" type="button">三行電報</button>
           <button class="seg-btn" data-type="almanac" type="button">暦・予定</button>
           <button class="seg-btn" data-type="phonograph" type="button">蓄音機</button>
+        </div>
+        <div class="seg-row" id="segModType4">
+          <button class="seg-btn" data-type="dispatch" type="button">電信抄録</button>
+          <button class="seg-btn" data-type="chronometer" type="button">航海計</button>
+          <button class="seg-btn" data-type="gauge" type="button">検針盤</button>
+        </div>
+        <div class="seg-row" id="segModType5">
+          <button class="seg-btn" data-type="tally" type="button">日課刻目</button>
+          <button class="seg-btn" data-type="epigraph" type="button">寸言抜粋</button>
+          <button class="seg-btn" data-type="timetable" type="button">時刻表</button>
         </div>
       </div>
       <div class="ctrl-group">
@@ -495,6 +596,12 @@
           <button class="ledger-add-btn" data-add-type="memo" type="button">＋ 三行電報</button>
           <button class="ledger-add-btn" data-add-type="almanac" type="button">＋ 暦・予定</button>
           <button class="ledger-add-btn" data-add-type="phonograph" type="button">＋ 蓄音機</button>
+          <button class="ledger-add-btn" data-add-type="dispatch" type="button">＋ 電信抄録</button>
+          <button class="ledger-add-btn" data-add-type="chronometer" type="button">＋ 航海計</button>
+          <button class="ledger-add-btn" data-add-type="gauge" type="button">＋ 検針盤</button>
+          <button class="ledger-add-btn" data-add-type="tally" type="button">＋ 日課刻目</button>
+          <button class="ledger-add-btn" data-add-type="epigraph" type="button">＋ 寸言抜粋</button>
+          <button class="ledger-add-btn" data-add-type="timetable" type="button">＋ 時刻表</button>
         </div>
       </div>
     </div>
@@ -532,14 +639,199 @@
   </div>
 </div>
 
+
+<!-- v53: App Icon Long-Press Broadsheet Context Menu -->
+<div class="sheet-backdrop" id="appCtxSheet" aria-hidden="true">
+  <div class="sheet-panel app-ctx-panel" role="dialog" aria-label="アプリ操作メニュー">
+    <div class="sheet-header">
+      <div class="app-ctx-head">
+        <h2 class="sheet-title" id="appCtxTitle">APP DISPATCH</h2>
+        <span class="app-ctx-sub" id="appCtxSub"></span>
+      </div>
+      <button class="sheet-close" id="closeAppCtx" type="button">Close</button>
+    </div>
+    <div class="sheet-body" style="gap:9px">
+      <div class="app-ctx-notif is-hidden" id="appCtxNotif">
+        <span class="app-ctx-notif-tag">WIRE</span>
+        <span class="app-ctx-notif-text" id="appCtxNotifText"></span>
+      </div>
+      <div class="app-ctx-grid">
+        <button class="action-btn" id="btnCtxMovePrev" type="button">◀ 前へ移動</button>
+        <button class="action-btn" id="btnCtxMoveNext" type="button">後へ移動 ▶</button>
+        <button class="action-btn" id="btnCtxRemove" type="button">紙面から外す</button>
+        <button class="action-btn" id="btnCtxHide" type="button">非表示にする</button>
+        <button class="action-btn" id="btnCtxAppInfo" type="button">アプリ情報 ↗</button>
+        <button class="action-btn app-ctx-danger" id="btnCtxUninstall" type="button">アンインストール</button>
+        <button class="action-btn app-ctx-seal" id="btnCtxTimeLock" type="button" style="grid-column:1 / -1">時限封印をかける（最大24時間・抜け道封じ）</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- v53: Morning Brief (EXTRA Dispatch Card) -->
+<div class="sheet-backdrop" id="morningBriefSheet" aria-hidden="true">
+  <div class="sheet-panel brief-card" role="dialog" aria-label="本日の朝刊号外">
+    <div class="brief-masthead">
+      <div class="brief-kicker">EXTRA EDITION · MORNING BRIEF</div>
+      <h2 class="brief-title">本日の朝刊ブリーフィング</h2>
+      <div class="brief-date" id="briefDateLine"></div>
+    </div>
+    <div class="sheet-body brief-body" id="briefBody"></div>
+    <div class="brief-footer">
+      <button class="action-btn primary" id="btnDismissBrief" type="button" style="width:100%">紙面へ進む（格納）</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- v54: Android Share Intake Sheet -->
+<div class="sheet-backdrop" id="shareIntakeSheet" aria-hidden="true">
+  <div class="sheet-panel" role="dialog" aria-label="共有テキストの格納">
+    <div class="sheet-header">
+      <h2 class="sheet-title">WIRE CLIPPING · 共有の受領</h2>
+      <button class="sheet-close" id="closeShareIntake" type="button">Close</button>
+    </div>
+    <div class="sheet-body" style="gap:9px">
+      <div class="ctrl-group">
+        <label class="ctrl-label">見出し / 出典（任意）</label>
+        <input class="field-input" id="shareInTitle" type="text" placeholder="記事タイトル・出典">
+      </div>
+      <div class="ctrl-group">
+        <label class="ctrl-label">本文・メモ</label>
+        <textarea class="field-input" id="shareInText" rows="3" style="resize:vertical" placeholder="共有された文章や抜粋"></textarea>
+      </div>
+      <div class="ctrl-group">
+        <label class="ctrl-label">URL（任意）</label>
+        <input class="field-input" id="shareInUrl" type="url" placeholder="https://...">
+      </div>
+      <div class="share-dest-grid">
+        <button class="action-btn primary" id="btnShareToScrapbook" type="button">切り抜き帳に保存</button>
+        <button class="action-btn" id="btnShareToTelegram" type="button">電報メモに追記</button>
+        <button class="action-btn" id="btnShareToEpigraph" type="button">寸言欄に追加</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- v54: Scrapbook Viewer Sheet -->
+<div class="sheet-backdrop" id="scrapbookSheet" aria-hidden="true">
+  <div class="sheet-panel" role="dialog" aria-label="切り抜き帳">
+    <div class="sheet-header">
+      <h2 class="sheet-title">SCRAPBOOK · 切り抜き帳</h2>
+      <button class="sheet-close" id="closeScrapbook" type="button">Close</button>
+    </div>
+    <div class="sheet-body" style="gap:9px">
+      <div class="ctrl-label-row">
+        <span class="ctrl-label">Android「共有」から届いた記事・抜粋</span>
+        <button class="ledger-mini-btn" id="btnAddManualScrap" type="button">＋ 手動追加</button>
+      </div>
+      <div class="scrap-list" id="scrapbookList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- v54: Time-Lock Seal Setup Sheet -->
+<div class="sheet-backdrop" id="sealSetupSheet" aria-hidden="true">
+  <div class="sheet-panel" role="dialog" aria-label="時限封印の設定">
+    <div class="sheet-header">
+      <h2 class="sheet-title">TIME-LOCK SEAL · 時限封印</h2>
+      <button class="sheet-close" id="closeSealSetup" type="button">Close</button>
+    </div>
+    <div class="sheet-body" style="gap:10px">
+      <div class="seal-target-box">
+        <div class="ctrl-label">封印対象アプリ</div>
+        <div class="seal-target-name" id="sealTargetName">APP</div>
+      </div>
+      <div class="ctrl-group">
+        <div class="ctrl-label-row"><span class="ctrl-label">封印時間（上限24時間）</span><span class="ctrl-val" id="sealDurVal">3時間</span></div>
+        <div class="seg-row" id="segSealHours">
+          <button class="seg-btn" data-hours="1" type="button">1時間</button>
+          <button class="seg-btn is-active" data-hours="3" type="button">3時間</button>
+          <button class="seg-btn" data-hours="6" type="button">6時間</button>
+          <button class="seg-btn" data-hours="12" type="button">12時間</button>
+          <button class="seg-btn" data-hours="24" type="button">24時間</button>
+        </div>
+      </div>
+      <div class="seal-warn-note">
+        封印中は棚・索引・クイック検索および直接起動がすべて遮断されます。途中で解除するには「60秒待機＋24文字特殊鍵の手入力」による緊急解封が必要です。
+      </div>
+      <button class="action-btn primary" id="btnConfirmSeal" type="button" style="width:100%">この期間で封印する</button>
+    </div>
+  </div>
+</div>
+
+<!-- v54: Emergency Unseal Ritual Sheet -->
+<div class="sheet-backdrop" id="unsealSheet" aria-hidden="true">
+  <div class="sheet-panel" role="dialog" aria-label="緊急解封儀礼">
+    <div class="sheet-header">
+      <h2 class="sheet-title">EMERGENCY UNSEAL · 緊急解封</h2>
+      <button class="sheet-close" id="closeUnseal" type="button">中止</button>
+    </div>
+    <div class="sheet-body" style="gap:10px">
+      <div class="seal-target-box">
+        <div class="ctrl-label">緊急解封対象</div>
+        <div class="seal-target-name" id="unsealTargetName">APP</div>
+      </div>
+      <div class="unseal-wait-box" id="unsealWaitBox">
+        <div class="ctrl-label">冷却待機カウントダウン（閉じるとリセット）</div>
+        <div class="unseal-timer-big" id="unsealTimerVal">60s</div>
+      </div>
+      <div class="unseal-key-stage is-hidden" id="unsealKeyStage">
+        <div class="ctrl-label">特殊鍵（コピペ不可・ハイフン含め正確に入力）</div>
+        <div class="unseal-key-display" id="unsealKeyDisplay">----</div>
+        <input class="field-input unseal-key-input" id="unsealKeyInput" type="text" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" placeholder="上記の24文字を手入力">
+        <button class="action-btn app-ctx-danger" id="btnConfirmUnseal" type="button" style="width:100%" disabled>封印を破棄する</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+
+<!-- v57: Keyboard-Top Virtual Input Dock -->
+<div class="ime-dock" id="imeInputDock" role="dialog" aria-label="電信入力バー" aria-hidden="true">
+  <div class="ime-dock-head">
+    <span class="ime-dock-label" id="imeDockLabel">INPUT</span>
+    <div class="ime-dock-actions">
+      <button class="ime-dock-btn" id="imeDockCancel" type="button">× 取消</button>
+      <button class="ime-dock-btn is-primary" id="imeDockConfirm" type="button">✓ 反映</button>
+    </div>
+  </div>
+  <div class="ime-dock-body">
+    <input class="ime-dock-field" id="imeDockInput" type="text" autocomplete="off" />
+    <textarea class="ime-dock-field is-multi" id="imeDockTextarea" rows="3"></textarea>
+  </div>
+</div>
+
 <script defer src="./meridian-state.js"></script>
 <script defer src="./meridian-ink-engine.js"></script>
 <script defer src="./meridian-motion.js"></script>
 <script defer src="./meridian-ui.js"></script>
+<script defer src="./meridian-rss.js"></script>
+<script defer src="./meridian-features.js"></script>
 <script>
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  window.addEventListener('load', () => { navigator.serviceWorker.register('./sw.js').catch(() => {}); });
-}
+(function () {
+  var isAndroidWebView = location.hostname === 'appassets.androidplatform.net' || !!window.AndroidBridge;
+  if (!('serviceWorker' in navigator)) return;
+  if (isAndroidWebView) {
+    Promise.all([
+      navigator.serviceWorker.getRegistrations().then(function (regs) {
+        return Promise.all(regs.map(function (r) { return r.unregister(); })).then(function () { return regs.length > 0; });
+      }).catch(function () { return false; }),
+      (window.caches ? caches.keys().then(function (keys) {
+        return Promise.all(keys.map(function (k) { return caches.delete(k); })).then(function () { return keys.length > 0; });
+      }).catch(function () { return false; }) : Promise.resolve(false))
+    ]).then(function (flags) {
+      if ((flags[0] || flags[1]) && !sessionStorage.getItem('meridian_sw_purged_v38')) {
+        sessionStorage.setItem('meridian_sw_purged_v38', '1');
+        location.reload();
+      }
+    });
+    return;
+  }
+  if (location.protocol.startsWith('http')) {
+    window.addEventListener('load', function () { navigator.serviceWorker.register('./sw.js').catch(function () {}); });
+  }
+})();
 </script>
 </body>
 </html>

@@ -302,11 +302,20 @@
     '冬季乾板写真の階調と稜線測量メモ'
   ]);
 
+  const _halftoneArtCache = new Map();
   function drawHalftoneImageToCanvas(canvas, imgSrc, size = 56) {
     if (!canvas || !imgSrc) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const px = Math.max(32, Math.round(size * dpr));
+    const px = Math.max(128, Math.min(320, Math.round(size * dpr * 1.4)));
     canvas.width = px; canvas.height = px;
+    // v52: Always render positive dark rotogravure ink onto archival paper (#ece3cf) regardless of dark theme
+    const cacheKey = `${px}|pos_v52|${imgSrc.length}|${imgSrc.slice(-36)}`;
+    const cached = _halftoneArtCache.get(cacheKey);
+    if (cached) {
+      const cctx = canvas.getContext('2d');
+      if (cctx) { cctx.clearRect(0, 0, px, px); cctx.drawImage(cached, 0, 0, px, px); }
+      return;
+    }
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -321,34 +330,42 @@
       octx.drawImage(img, sx, sy, side, side, 0, 0, px, px);
       const id = octx.getImageData(0, 0, px, px);
       const data = id.data;
-      const inkHex = getComputedStyle(document.body).getPropertyValue('--ink').trim() || '#12100d';
-      let ir = 18, ig = 16, ib = 13;
-      if (/^#[0-9a-fA-F]{6}$/.test(inkHex)) {
-        ir = parseInt(inkHex.slice(1, 3), 16);
-        ig = parseInt(inkHex.slice(3, 5), 16);
-        ib = parseInt(inkHex.slice(5, 7), 16);
-      }
+      const ir = 18, ig = 15, ib = 11;
+      const pr = 236, pg = 227, pb = 207; // Archival paper mat (#ece3cf)
       const b4 = [
         [0, 8, 2, 10],
         [12, 4, 14, 6],
         [3, 11, 1, 9],
         [15, 7, 13, 5]
       ];
+      // v52: Positive Daily Prophet rotogravure baked onto archival paper so dark themes never negative-invert album art
       for (let y = 0; y < px; y++) {
         for (let x = 0; x < px; x++) {
           const i = (y * px + x) * 4;
-          const lum = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
-          const thr = (b4[y & 3][x & 3] + 0.5) / 16;
-          const dark = ((lum - 0.5) * 1.25 + 0.48) < thr;
-          if (dark) {
-            data[i] = ir; data[i + 1] = ig; data[i + 2] = ib; data[i + 3] = 255;
-          } else {
-            data[i + 3] = 0;
-          }
+          const rawLum = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+          const s = Math.max(0, Math.min(1, (rawLum - 0.04) / 0.92));
+          const curved = s * s * (3 - 2 * s);
+          const tone = 0.62 * curved + 0.38 * s;
+          const h = ((x * 374761393 + y * 668265263) ^ ((x * y) << 3)) >>> 0;
+          const paperGrain = (((h & 255) / 255) - 0.5) * 0.15;
+          const microScreen = (((b4[y & 3][x & 3] + 0.5) / 16) - 0.5) * 0.14;
+          const inkDensity = Math.max(0, Math.min(1, (1 - tone) * 1.06 + paperGrain + microScreen));
+          const alpha = inkDensity < 0.04 ? 0 : Math.min(1, Math.pow(inkDensity, 0.88));
+          data[i] = Math.round(pr * (1 - alpha) + ir * alpha);
+          data[i + 1] = Math.round(pg * (1 - alpha) + ig * alpha);
+          data[i + 2] = Math.round(pb * (1 - alpha) + ib * alpha);
+          data[i + 3] = 255;
         }
       }
       ctx.clearRect(0, 0, px, px);
       ctx.putImageData(id, 0, 0);
+      try {
+        const snap = document.createElement('canvas');
+        snap.width = px; snap.height = px;
+        snap.getContext('2d')?.putImageData(id, 0, 0);
+        if (_halftoneArtCache.size > 16) _halftoneArtCache.delete(_halftoneArtCache.keys().next().value);
+        _halftoneArtCache.set(cacheKey, snap);
+      } catch (_) {}
     };
     img.src = imgSrc;
   }
@@ -501,6 +518,31 @@
       [120, 220, 340].forEach(rr => {
         ctx.beginPath(); ctx.arc(w * 0.5, h * 0.46, rr, 0, Math.PI * 2); ctx.stroke();
       });
+      return;
+    }
+
+    if (sub === 'blueprint') {
+      // Cyanotype precision drafting grid + registration marks
+      ctx.strokeStyle = 'rgba(150, 212, 255, 0.52)';
+      ctx.lineWidth = 0.55;
+      const step = 28;
+      for (let gx = 0; gx < w; gx += step) {
+        ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+      }
+      for (let gy = 0; gy < h; gy += step) {
+        ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(220, 240, 255, 0.78)';
+      ctx.lineWidth = 0.95;
+      for (let gx = step * 4; gx < w; gx += step * 4) {
+        ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+      }
+      for (let gy = step * 4; gy < h; gy += step * 4) {
+        ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(w * 0.5, h * 0.45, Math.min(w, h) * 0.32, 0, Math.PI * 2);
+      ctx.stroke();
       return;
     }
 

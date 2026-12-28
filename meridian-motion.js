@@ -72,7 +72,7 @@
 
     setTimeout(() => {
       playSfx('thud');
-      onMidpoint();
+      try { onMidpoint(); } catch (err) { console.error("[meridian-motion]", err); }
       layer.style.transition = 'opacity 135ms ease';
       layer.style.opacity = '0';
       setTimeout(() => {
@@ -237,7 +237,7 @@
 
     setTimeout(() => {
       playSfx('thud');
-      onMidpoint();
+      try { onMidpoint(); } catch (err) { console.error("[meridian-motion]", err); }
       layer.style.transition = 'opacity 135ms ease';
       layer.style.opacity = '0';
       setTimeout(() => {
@@ -413,7 +413,7 @@
       // Swap underlying page right as full screen is covered, then reveal crisply
       const totalCascadeMs = maxDist * waveStep + tileDur;
       setTimeout(() => {
-        onMidpoint();
+        try { onMidpoint(); } catch (err) { console.error("[meridian-motion]", err); }
         layer.style.transition = 'opacity 140ms ease';
         layer.style.opacity = '0';
         setTimeout(() => {
@@ -481,8 +481,8 @@
       state.boardStack = [];
       state.depth = nextD;
       state.selectedLeafId = null;
-      saveState();
-      renderBoard(state.mech === 'gc-roll');
+      renderBoard(state.mech === 'gc-roll', { reuseCache: true });
+      if (typeof scheduleSaveState === 'function') scheduleSaveState(240); else saveState();
     });
   }
 

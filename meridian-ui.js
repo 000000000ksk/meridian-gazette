@@ -37,7 +37,9 @@
   // =========================================================
   const liveCanvases = { clocks: [], weathers: [] };
   const boardEl = document.getElementById('board');
+  const boardNeighborEl = document.getElementById('boardNeighbor');
   const boardWrap = document.getElementById('boardWrap');
+  let badgeVersion = 0;
 
   // =========================================================
   // ANDROID NATIVE LAUNCHER BRIDGE (auto-active in APK)
@@ -58,6 +60,33 @@
       nativeIconCache.set(pkg, '');
       return '';
     }
+  }
+
+  const nativeIconHatchCache = new Map();
+  function getNativeHatchedIcon(pkg) {
+    if (!HAS_ANDROID_BRIDGE || !pkg || state.nativeIcons === false) return '';
+    if (typeof window.AndroidBridge.getAppIconHatchDataUrl !== 'function') return getNativeCopperplateIcon(pkg);
+    if (nativeIconHatchCache.has(pkg)) return nativeIconHatchCache.get(pkg);
+    try {
+      const url = window.AndroidBridge.getAppIconHatchDataUrl(pkg) || '';
+      nativeIconHatchCache.set(pkg, url);
+      return url || getNativeCopperplateIcon(pkg);
+    } catch (_) {
+      nativeIconHatchCache.set(pkg, '');
+      return getNativeCopperplateIcon(pkg);
+    }
+  }
+
+  function getShelfEffectiveStyle(cfg) {
+    const st = (cfg && cfg.shelfStyle && cfg.shelfStyle !== 'inherit') ? cfg.shelfStyle : (state.shelfStyle || 'medallion');
+    return ['medallion', 'hatching', 'dropcap', 'classifieds', 'classic'].includes(st) ? st : 'medallion';
+  }
+
+  function makeDropCapGlyph(name, fallbackGlyph) {
+    const raw = (name || fallbackGlyph || 'A').trim();
+    const ascii = raw.replace(/[^A-Za-z0-9]/g, '');
+    if (ascii.length >= 2) return ascii.slice(0, 2).toUpperCase();
+    return raw.slice(0, 2).toUpperCase();
   }
 
   function formatAppChipLabel(app) {
@@ -88,6 +117,15 @@
 
   function launchNativeOrUrl(url, label, pkgHint) {
     const raw = normalizeWebUrl(url);
+    const checkPkg = pkgHint || (raw.startsWith('android-app://') ? raw.slice('android-app://'.length).trim() : '');
+    if (typeof getActiveAppSeal === 'function') {
+      const seal = getActiveAppSeal(checkPkg) || getActiveAppSeal(label);
+      if (seal) {
+        playSfx('tap');
+        showToast(`「${seal.name || label || checkPkg}」は時限封印中（残り ${formatSealRemaining(seal.until - Date.now())}）`);
+        return true;
+      }
+    }
     if (HAS_ANDROID_BRIDGE) {
       const pkg = pkgHint || (raw.startsWith('android-app://') ? raw.slice('android-app://'.length).trim() : '');
       if (pkg) {
@@ -109,19 +147,25 @@
     return false;
   }
 
-  function syncAndroidNativeData() {
+  let _androidAppsLoaded = false;
+  function syncAndroidInstalledApps(force = false) {
     if (!HAS_ANDROID_BRIDGE) return;
+    if (_androidAppsLoaded && !force) return;
     try {
       const nativeApps = JSON.parse(window.AndroidBridge.getInstalledApps() || '[]');
       if (Array.isArray(nativeApps) && nativeApps.length) {
         const defaultWebIds = new Set(DEFAULT_APP_CATALOG.map(a => a.id));
         const customUserApps = APP_CATALOG.filter(a => !a.pkg && !defaultWebIds.has(a.id));
-        // Keep user-added websites right at the top so they are immediately findable
         const merged = [...customUserApps, ...nativeApps];
         APP_CATALOG.length = 0;
         merged.forEach(a => APP_CATALOG.push(a));
+        _androidAppsLoaded = true;
       }
     } catch (_) {}
+  }
+
+  function syncAndroidStatusOnly() {
+    if (!HAS_ANDROID_BRIDGE) return;
     try {
       androidBadges = JSON.parse(window.AndroidBridge.getUnreadBadgesJson() || '{}') || {};
     } catch (_) { androidBadges = {}; }
@@ -145,6 +189,12 @@
     }
   }
 
+  function syncAndroidNativeData(forceApps = false) {
+    if (!HAS_ANDROID_BRIDGE) return;
+    syncAndroidStatusOnly();
+    if (!_androidAppsLoaded || forceApps) syncAndroidInstalledApps(forceApps);
+  }
+
   function recordRecentApp(appLike) {
     if (!appLike) return;
     const key = appLike.pkg || appLike.id || appLike.url || appLike.name;
@@ -163,29 +213,63 @@
   }
 
   window.meridianSyncAndroid = () => {
+    const prevEd = state.edition;
+    const prevCalSig = `${androidNextEvent.granted}|${androidNextEvent.title}|${androidNextEvent.startMs}`;
     syncAndroidNativeData();
     syncAndroidMediaAndCalendar();
     evaluateAutoEdition(false);
-    if (document.getElementById('indexSheet')?.classList.contains('is-open')) renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
-    if (!state.isEditMode && !state.isAnimating) renderBoard(false);
+    if (document.getElementById('indexSheet')?.classList.contains('is-open')) {
+      renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+    }
+    const nextCalSig = `${androidNextEvent.granted}|${androidNextEvent.title}|${androidNextEvent.startMs}`;
+    const needFullRender = (state.edition !== prevEd) || (prevCalSig !== nextCalSig && Boolean(boardEl.querySelector('[data-leaf-type="almanac"]')));
+    if (needFullRender && !state.isEditMode && !state.isAnimating) {
+      renderBoard(false);
+      return;
+    }
+    // Lightweight in-place refresh on Home return (0ms rebuild, preserves folioDomCache)
+    badgeVersion++;
+    if (activeFolioEntry) syncEntryBadgesIfNeeded(activeFolioEntry);
+    refreshPhonographWidgetsInPlace();
+    refreshDispatchWidgetsInPlace();
+    refreshGaugeWidgetsInPlace();
+    if (typeof updateBulletinStrip === 'function') updateBulletinStrip();
+    updateLiveClocks();
+    syncBoardMediaPlayback();
   };
 
   window.meridianOnPackagesChanged = () => {
     nativeIconCache.clear();
-    syncAndroidNativeData();
+    nativeIconHatchCache.clear();
+    syncAndroidNativeData(true);
     if (document.getElementById('indexSheet')?.classList.contains('is-open')) renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
     if (!state.isAnimating) renderBoard(false);
   };
 
   let androidMediaState = { active: false, isPlaying: false, title: '', artist: '', album: '', positionMs: 0, durationMs: 0, artDataUrl: '', packageName: '' };
   let androidNextEvent = { granted: false, title: '', startMs: 0, endMs: 0, allDay: false, location: '' };
+  let androidNotifications = [];
+  let androidTelemetry = null;
+  let androidUpcomingEvents = { granted: false, events: [] };
+
+  window.meridianOnNotificationsChanged = (jsonStr) => {
+    try {
+      const arr = JSON.parse(jsonStr || '[]');
+      if (Array.isArray(arr)) androidNotifications = arr;
+    } catch (_) {}
+    refreshDispatchWidgetsInPlace();
+    if (typeof updateBulletinStrip === 'function') updateBulletinStrip();
+  };
 
   function syncAndroidMediaAndCalendar() {
     if (!HAS_ANDROID_BRIDGE) return;
     try {
       if (typeof window.AndroidBridge.getMediaStateJson === 'function') {
         const parsed = JSON.parse(window.AndroidBridge.getMediaStateJson() || '{}');
-        if (parsed && typeof parsed === 'object') androidMediaState = parsed;
+        if (parsed && typeof parsed === 'object') {
+          parsed._syncedAt = Date.now();
+          androidMediaState = parsed;
+        }
       }
     } catch (_) {}
     try {
@@ -194,32 +278,211 @@
         if (cal && typeof cal === 'object') androidNextEvent = cal;
       }
     } catch (_) {}
+    try {
+      if (typeof window.AndroidBridge.getRecentNotificationsJson === 'function') {
+        const arr = JSON.parse(window.AndroidBridge.getRecentNotificationsJson() || '[]');
+        if (Array.isArray(arr)) androidNotifications = arr;
+      }
+    } catch (_) {}
+    try {
+      if (typeof window.AndroidBridge.getTelemetryJson === 'function') {
+        const tel = JSON.parse(window.AndroidBridge.getTelemetryJson() || '{}');
+        if (tel && typeof tel === 'object') androidTelemetry = tel;
+      }
+    } catch (_) {}
+    try {
+      if (typeof window.AndroidBridge.getUpcomingCalendarEventsJson === 'function') {
+        const up = JSON.parse(window.AndroidBridge.getUpcomingCalendarEventsJson(6) || '{}');
+        if (up && typeof up === 'object') androidUpcomingEvents = up;
+      }
+    } catch (_) {}
+  }
+
+  let _phonoSeeking = false;
+  let _phonoPlayLockUntil = 0;
+  function fmtMediaTime(ms) {
+    const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+  function getCurrentMediaPositionMs(m) {
+    if (!m || !m.active) return 0;
+    let pos = Number(m.positionMs) || 0;
+    if (m.isPlaying && m._syncedAt) {
+      const sp = Number(m.playbackSpeed) > 0 ? Number(m.playbackSpeed) : 1;
+      pos += Math.max(0, Date.now() - m._syncedAt) * sp;
+    }
+    if (m.durationMs > 0 && pos > m.durationMs) pos = m.durationMs;
+    return Math.max(0, pos);
+  }
+  function syncPhonographProgressBars() {
+    if (document.hidden || _phonoSeeking) return;
+    if (!androidMediaState.active || !androidMediaState.durationMs) return;
+    const pos = getCurrentMediaPositionMs(androidMediaState);
+    const pct = Math.max(0, Math.min(100, (pos / androidMediaState.durationMs) * 100));
+    const curTxt = fmtMediaTime(pos);
+    const durTxt = fmtMediaTime(androidMediaState.durationMs);
+    document.querySelectorAll('.phono-seek-wrap').forEach(w => {
+      const fill = w.querySelector('.phono-prog-fill');
+      const thumb = w.querySelector('.phono-prog-thumb');
+      const cur = w.querySelector('.phono-time.is-cur');
+      const dur = w.querySelector('.phono-time.is-dur');
+      if (fill) fill.style.width = `${pct.toFixed(2)}%`;
+      if (thumb) thumb.style.left = `${pct.toFixed(2)}%`;
+      if (cur && cur.textContent !== curTxt) cur.textContent = curTxt;
+      if (dur && dur.textContent !== durTxt) dur.textContent = durTxt;
+    });
+  }
+  function bindPhonographSeekbar(seekWrap, getMediaFn, onSeekFn) {
+    const prog = seekWrap.querySelector('.phono-prog');
+    if (!prog) return;
+    const applyClientX = (clientX, commit) => {
+      const m = getMediaFn();
+      if (!m || !m.durationMs) return;
+      const rect = prog.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const targetMs = Math.round(ratio * m.durationMs);
+      const pct = (ratio * 100).toFixed(2);
+      const fill = seekWrap.querySelector('.phono-prog-fill');
+      const thumb = seekWrap.querySelector('.phono-prog-thumb');
+      const cur = seekWrap.querySelector('.phono-time.is-cur');
+      if (fill) fill.style.width = `${pct}%`;
+      if (thumb) thumb.style.left = `${pct}%`;
+      if (cur) cur.textContent = fmtMediaTime(targetMs);
+      if (commit) onSeekFn(targetMs);
+    };
+    prog.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      _phonoSeeking = true;
+      try { prog.setPointerCapture(e.pointerId); } catch (_) {}
+      applyClientX(e.clientX, false);
+    });
+    prog.addEventListener('pointermove', (e) => {
+      if (!_phonoSeeking) return;
+      e.stopPropagation();
+      applyClientX(e.clientX, false);
+    });
+    const endSeek = (e) => {
+      if (!_phonoSeeking) return;
+      e.stopPropagation();
+      _phonoSeeking = false;
+      applyClientX(e.clientX, true);
+    };
+    prog.addEventListener('pointerup', endSeek);
+    prog.addEventListener('pointercancel', endSeek);
+    prog.addEventListener('click', (e) => e.stopPropagation());
+  }
+
+  function refreshPhonographWidgetsInPlace() {
+    const plates = document.querySelectorAll('[data-leaf-type="phonograph"]');
+    if (!plates.length) return;
+    const m = (HAS_ANDROID_BRIDGE && androidMediaState.active) ? androidMediaState : null;
+    plates.forEach(el => {
+      const tag = el.querySelector('.mod-folio-tag');
+      if (tag) tag.textContent = (m && m.isPlaying) ? 'PLAYING' : 'STANDBY';
+      const hasMain = !!el.querySelector('.phono-main');
+      if ((!!m) !== hasMain) {
+        if (!state.isAnimating) renderBoard(false);
+        return;
+      }
+      if (!m) return;
+      const ttl = el.querySelector('.phono-title');
+      if (ttl && ttl.textContent !== (m.title || 'UNTITLED')) ttl.textContent = m.title || 'UNTITLED';
+      const art = el.querySelector('.phono-artist');
+      if (art && art.textContent !== (m.artist || '')) art.textContent = m.artist || '';
+      const playBtn = el.querySelector('.phono-btn.is-play');
+      if (playBtn) playBtn.textContent = m.isPlaying ? '❚❚' : '▶';
+      if (m.durationMs > 0) {
+        const pos = getCurrentMediaPositionMs(m);
+        const pct = Math.max(0, Math.min(100, (pos / m.durationMs) * 100));
+        const fill = el.querySelector('.phono-prog-fill');
+        const thumb = el.querySelector('.phono-prog-thumb');
+        const cur = el.querySelector('.phono-time.is-cur');
+        const dur = el.querySelector('.phono-time.is-dur');
+        if (fill) fill.style.width = `${pct.toFixed(2)}%`;
+        if (thumb) thumb.style.left = `${pct.toFixed(2)}%`;
+        if (cur) cur.textContent = fmtMediaTime(pos);
+        if (dur) dur.textContent = fmtMediaTime(m.durationMs);
+      }
+      const cv = el.querySelector('.phono-art-box canvas');
+      if (cv) {
+        const artKey = m.artDataUrl ? `${m.artDataUrl.length}:${m.artDataUrl.slice(-24)}` : 'none';
+        if (cv.dataset.artKey !== artKey) {
+          cv.dataset.artKey = artKey;
+          if (m.artDataUrl) drawHalftoneImageToCanvas(cv, m.artDataUrl, 56);
+          else drawWoodcutSolar(cv, 52, 7);
+        }
+      }
+    });
+    const vPlay = document.getElementById('vPhPlay');
+    if (vPlay && m) vPlay.textContent = m.isPlaying ? '❚❚' : '▶';
+  }
+
+  function applyIncomingMediaState(parsed) {
+    if (!parsed || typeof parsed !== 'object') return;
+    if (Date.now() < _phonoPlayLockUntil && androidMediaState.active && parsed.title === androidMediaState.title) {
+      parsed.isPlaying = androidMediaState.isPlaying;
+    }
+    parsed._syncedAt = Date.now();
+    androidMediaState = parsed;
+  }
+
+  function pollAndroidMediaFast() {
+    if (!HAS_ANDROID_BRIDGE || document.hidden || _phonoSeeking) return;
+    if (!document.querySelector('[data-leaf-type="phonograph"]') && !document.getElementById('vPhPlay')) return;
+    try {
+      if (typeof window.AndroidBridge.getMediaStateJson === 'function') {
+        const parsed = JSON.parse(window.AndroidBridge.getMediaStateJson() || '{}');
+        applyIncomingMediaState(parsed);
+        if (!state.isAnimating) refreshPhonographWidgetsInPlace();
+      }
+    } catch (_) {}
   }
 
   window.meridianOnMediaChanged = (mediaJson) => {
     try {
       const parsed = JSON.parse(mediaJson || '{}');
-      if (parsed && typeof parsed === 'object') androidMediaState = parsed;
-      if (!state.isEditMode && !state.isAnimating) renderBoard(false);
+      applyIncomingMediaState(parsed);
+      if (!state.isAnimating) refreshPhonographWidgetsInPlace();
     } catch (_) {}
   };
 
   window.meridianOnCalendarChanged = () => {
     syncAndroidMediaAndCalendar();
-    if (!state.isEditMode && !state.isAnimating) renderBoard(false);
+    if (!state.isAnimating) renderBoard(false);
   };
 
   window.meridianOnBadgesChanged = (badgesJson) => {
     try {
       androidBadges = JSON.parse(badgesJson || '{}') || {};
-      if (document.getElementById('indexSheet')?.classList.contains('is-open')) renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
-      if (!state.isEditMode && !state.isAnimating) renderBoard(false);
+      badgeVersion++;
+      if (document.getElementById('indexSheet')?.classList.contains('is-open')) {
+        renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+      }
+      // Lightweight in-place badge refresh without destroying the board
+      document.querySelectorAll('.sq-tile[data-pkg]').forEach(tile => {
+        const pkg = tile.dataset.pkg;
+        const cnt = pkg ? (androidBadges[pkg] || 0) : 0;
+        let b = tile.querySelector('.sq-tile-badge');
+        if (cnt > 0) {
+          if (!b) { b = document.createElement('span'); b.className = 'sq-tile-badge'; tile.appendChild(b); }
+          b.textContent = cnt > 99 ? '99+' : String(cnt);
+        } else if (b) {
+          b.remove();
+        }
+      });
     } catch (_) {}
   };
 
   window.meridianHandleBack = () => {
+    const imeEl = document.getElementById('imeInputDock');
+    if (imeEl && imeEl.classList.contains('is-open')) { if (typeof closeImeDock === 'function') closeImeDock(true); return true; }
     const cropEl = document.getElementById('cropSheet');
     if (cropEl && cropEl.classList.contains('is-open')) { closeCropModal(null); return true; }
+    const concEl = document.getElementById('concordanceOverlay');
+    if (concEl && concEl.classList.contains('is-open')) { if (typeof closeConcordance === 'function') closeConcordance(); return true; }
     if (viewer && viewer.classList.contains('is-open')) { closeViewer(); return true; }
     const openSheet = document.querySelector('.sheet-backdrop.is-open');
     if (openSheet) { closeAllSheets(); return true; }
@@ -237,8 +500,8 @@
     if (state.homeResetToFirst !== false && (state.boardStack.length > 0 || state.depth > 0)) {
       state.boardStack = [];
       state.depth = 0;
-      saveState();
-      renderBoard(false);
+      renderBoard(false, { reuseCache: true });
+      scheduleSaveState(250);
     }
   };
 
@@ -257,7 +520,13 @@
     const now = new Date();
 
     if (node.type === 'shelf') {
-      const items = Array.isArray(cfg.items) ? cfg.items : [];
+      const rawItems = Array.isArray(cfg.items) ? cfg.items : [];
+      const visEntries = [];
+      for (let ri = 0; ri < rawItems.length; ri++) {
+        const it = rawItems[ri];
+        if (!isAppHidden(it)) visEntries.push({ item: it, rawIdx: ri });
+      }
+      const items = visEntries.map(e => e.item);
       if (!isMicro) {
         const head = document.createElement('div');
         head.className = 'mod-head';
@@ -267,26 +536,68 @@
       const scroller = document.createElement('div');
       scroller.className = 'shelf-scroll';
       const colCls = (cfg.colDensity === '4' || cfg.colDensity === '5') ? ` cols-${cfg.colDensity}` : '';
+      const sStyle = getShelfEffectiveStyle(cfg);
       const stage = document.createElement('div');
-      stage.className = `shelf-stage h-${cfg.hAlign || 'right'} v-${cfg.vAlign || 'bottom'}${colCls}`;
-      stage.style.setProperty('--sq-size', `${isMicro ? 34 : Math.max(40, Math.min(64, Number(cfg.sqSize) || 44))}px`);
-      items.forEach((item, idx) => {
+      stage.className = `shelf-stage h-${cfg.hAlign || 'right'} v-${cfg.vAlign || 'bottom'}${colCls} style-${sStyle}`;
+      const sqBase = isMicro ? 34 : Math.max(40, Math.min(64, Number(cfg.sqSize) || 44));
+      let colCount = 1;
+      if (cfg.colDensity === '4') colCount = 4;
+      else if (cfg.colDensity === '5') colCount = 5;
+      else {
+        const innerW = Math.max(44, (w || 160) - 14);
+        const gapPx = 5;
+        colCount = Math.max(1, Math.min(8, Math.floor((innerW + gapPx) / (sqBase + gapPx))));
+      }
+      stage.style.setProperty('--shelf-cols', String(colCount));
+      stage.style.setProperty('--sq-size', `${sqBase}px`);
+      const catById = new Map(), catByPkg = new Map(), catByName = new Map();
+      for (let i = 0; i < APP_CATALOG.length; i++) {
+        const a = APP_CATALOG[i];
+        if (a.id && !catById.has(a.id)) catById.set(a.id, a);
+        if (a.pkg && !catByPkg.has(a.pkg)) catByPkg.set(a.pkg, a);
+        if (a.name) { const ln = a.name.toLowerCase(); if (!catByName.has(ln)) catByName.set(ln, a); }
+      }
+      const useHatch = (sStyle === 'hatching');
+      const useRing = (sStyle === 'medallion' || sStyle === 'hatching' || sStyle === 'classifieds');
+      const useDropCap = (sStyle === 'dropcap');
+      const frag = document.createDocumentFragment();
+      for (let idx = 0; idx < items.length; idx++) {
+        const item = items[idx];
         const tile = document.createElement('div');
         tile.className = 'sq-tile';
+        tile.dataset.itemIdx = String(idx);
+        tile.dataset.rawIdx = String(visEntries[idx].rawIdx);
         tile.dataset.idx = String(idx + 1).padStart(2, '0');
-        const catMatch0 = APP_CATALOG.find(a => a.id === item.id || (a.pkg && item.pkg && a.pkg === item.pkg) || (a.name && item.name && a.name.toLowerCase() === item.name.toLowerCase()));
+        const catMatch0 = (item.pkg && catByPkg.get(item.pkg)) || (item.id && catById.get(item.id)) || (item.name && catByName.get(item.name.toLowerCase())) || null;
         const itemPkg = item.pkg || (catMatch0 && catMatch0.pkg) || (item.url && item.url.startsWith('android-app://') ? item.url.slice('android-app://'.length).trim() : '');
-        const copperIcon = !item.imgSrc ? getNativeCopperplateIcon(itemPkg) : '';
-        tile.innerHTML = item.imgSrc
-          ? `<img class="sq-tile-img flt-halftone" alt="${escapeAttr(item.name || '')}">`
-          : copperIcon
-            ? `<img class="sq-tile-icon" src="${copperIcon}" alt="${escapeAttr(item.name || '')}"><span class="sq-tile-label">${escapeHtml(item.name || '')}</span>`
+        if (itemPkg) tile.dataset.pkg = itemPkg;
+        const iconMap = useHatch ? nativeIconHatchCache : nativeIconCache;
+        const canSyncIcon = !useDropCap && !item.imgSrc && itemPkg && (idx < 25 || iconMap.has(itemPkg));
+        const copperIcon = canSyncIcon ? (useHatch ? getNativeHatchedIcon(itemPkg) : getNativeCopperplateIcon(itemPkg)) : '';
+        const needsLazyIcon = !useDropCap && !item.imgSrc && itemPkg && state.nativeIcons !== false && HAS_ANDROID_BRIDGE && !canSyncIcon;
+        if (needsLazyIcon) {
+          tile.dataset.lazyIcon = itemPkg;
+          if (useHatch) tile.dataset.lazyStyle = 'hatching';
+        }
+        if (item.imgSrc) {
+          tile.innerHTML = `<img class="sq-tile-img flt-halftone" decoding="async" alt="${escapeAttr(item.name || '')}">`;
+        } else if (useDropCap) {
+          tile.innerHTML = `<span class="sq-tile-dropcap">${escapeHtml(makeDropCapGlyph(item.name, item.glyph))}</span><span class="sq-tile-label">${escapeHtml(item.name || '')}</span>`;
+        } else if (useRing) {
+          const inner = copperIcon
+            ? `<img class="sq-tile-icon" decoding="async" src="${copperIcon}" alt="${escapeAttr(item.name || '')}">`
+            : `<span class="sq-tile-glyph">${escapeHtml((item.glyph || 'A').slice(0, 2))}</span>`;
+          tile.innerHTML = `<span class="sq-tile-icon-ring">${inner}</span><span class="sq-tile-label">${escapeHtml(item.name || '')}</span>`;
+        } else {
+          tile.innerHTML = copperIcon
+            ? `<img class="sq-tile-icon" decoding="async" src="${copperIcon}" alt="${escapeAttr(item.name || '')}"><span class="sq-tile-label">${escapeHtml(item.name || '')}</span>`
             : `<span class="sq-tile-glyph">${escapeHtml((item.glyph || 'A').slice(0, 2))}</span><span class="sq-tile-label">${escapeHtml(item.name || '')}</span>`;
+        }
         const bCnt = itemPkg && androidBadges[itemPkg] ? androidBadges[itemPkg] : 0;
         if (bCnt > 0) {
           const bEl = document.createElement('span');
           bEl.className = 'sq-tile-badge';
-          bEl.textContent = bCnt > 99 ? '99' : String(bCnt);
+          bEl.textContent = bCnt > 99 ? '99+' : String(bCnt);
           tile.appendChild(bEl);
         }
         if (item.imgSrc) {
@@ -294,25 +605,73 @@
           PhotoVault.resolve(item.imgSrc, tImg, '');
           applyPhotoCropStyle(tImg, item.crop);
         }
-        tile.addEventListener('click', (e) => {
-          if (state.isEditMode || Date.now() < suppressBoardClickUntil) return;
-          e.stopPropagation();
-          const catMatch = APP_CATALOG.find(a => a.id === item.id || (a.pkg && item.pkg && a.pkg === item.pkg) || (a.name && item.name && a.name.toLowerCase() === item.name.toLowerCase()));
-          const rawUrl = (item.url && item.url.trim()) ? item.url.trim() : (catMatch && catMatch.url ? catMatch.url.trim() : '');
-          const targetUrl = normalizeWebUrl(rawUrl);
-          const targetPkg = item.pkg || (catMatch && catMatch.pkg) || '';
-          if (targetPkg || (targetUrl && /^android-app:|^https?:|^mailto:|^tel:/i.test(targetUrl))) {
-            playSfx('musica', idx);
-            recordRecentApp({ id: item.id, pkg: targetPkg, name: item.name, glyph: item.glyph, url: targetUrl });
-            if (launchNativeOrUrl(targetUrl, item.name || 'APP', targetPkg)) return;
-          }
-          openLeafViewer(tile, {
-            type: item.imgSrc ? 'photo' : 'app',
-            config: item.imgSrc ? { caption: item.name || 'Plate', src: item.imgSrc, filter: 'newsprint' } : { glyph: item.glyph, name: item.name, url: targetUrl }
-          });
+        frag.appendChild(tile);
+      }
+      stage.appendChild(frag);
+      if (HAS_ANDROID_BRIDGE && state.nativeIcons !== false && items.length > 25) {
+        requestAnimationFrame(() => hydrateLazyIconsInContainer(stage));
+      }
+      stage.addEventListener('click', (e) => {
+        if (state.isEditMode || Date.now() < suppressBoardClickUntil) return;
+        const tile = e.target && e.target.closest ? e.target.closest('.sq-tile') : null;
+        if (!tile) return;
+        const idx = Number(tile.dataset.itemIdx);
+        const item = items[idx];
+        if (!item) return;
+        e.stopPropagation();
+        const catMatch = APP_CATALOG.find(a => a.id === item.id || (a.pkg && item.pkg && a.pkg === item.pkg) || (a.name && item.name && a.name.toLowerCase() === item.name.toLowerCase()));
+        const rawUrl = (item.url && item.url.trim()) ? item.url.trim() : (catMatch && catMatch.url ? catMatch.url.trim() : '');
+        const targetUrl = normalizeWebUrl(rawUrl);
+        const targetPkg = item.pkg || (catMatch && catMatch.pkg) || '';
+        if (targetPkg || (targetUrl && /^android-app:|^https?:|^mailto:|^tel:/i.test(targetUrl))) {
+          playSfx('musica', idx);
+          recordRecentApp({ id: item.id, pkg: targetPkg, name: item.name, glyph: item.glyph, url: targetUrl });
+          if (launchNativeOrUrl(targetUrl, item.name || 'APP', targetPkg)) return;
+        }
+        openLeafViewer(tile, {
+          type: item.imgSrc ? 'photo' : 'app',
+          config: item.imgSrc ? { caption: item.name || 'Plate', src: item.imgSrc, filter: 'newsprint' } : { glyph: item.glyph, name: item.name, url: targetUrl }
         });
-        stage.appendChild(tile);
       });
+      // v53: Long-press broadsheet app context menu (zero interference with taps or horizontal swipes)
+      (() => {
+        let lpTimer = null, lpX = 0, lpY = 0;
+        const cancelLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+        const triggerLpForTile = (tile) => {
+          const idx = Number(tile.dataset.itemIdx);
+          const rawIdx = Number(tile.dataset.rawIdx);
+          const item = items[idx];
+          if (!item) return;
+          suppressBoardClickUntil = Date.now() + 520;
+          playSfx('snap');
+          try { if (navigator.vibrate) navigator.vibrate(16); } catch (_) {}
+          openAppContextMenu(node, rawIdx, item, tile.dataset.pkg || item.pkg || '');
+        };
+        stage.addEventListener('touchstart', (ev) => {
+          if (state.isEditMode || ev.touches.length !== 1) return;
+          const tile = ev.target && ev.target.closest ? ev.target.closest('.sq-tile') : null;
+          if (!tile) return;
+          lpX = ev.touches[0].clientX;
+          lpY = ev.touches[0].clientY;
+          cancelLp();
+          lpTimer = setTimeout(() => { lpTimer = null; triggerLpForTile(tile); }, 440);
+        }, { passive: true });
+        stage.addEventListener('touchmove', (ev) => {
+          if (!lpTimer || !ev.touches.length) return;
+          if (Math.hypot(ev.touches[0].clientX - lpX, ev.touches[0].clientY - lpY) > 10) cancelLp();
+        }, { passive: true });
+        stage.addEventListener('touchend', cancelLp, { passive: true });
+        stage.addEventListener('touchcancel', cancelLp, { passive: true });
+        stage.addEventListener('contextmenu', (ev) => {
+          if (state.isEditMode) return;
+          const tile = ev.target && ev.target.closest ? ev.target.closest('.sq-tile') : null;
+          if (!tile) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          cancelLp();
+          triggerLpForTile(tile);
+        });
+      })();
       scroller.appendChild(stage);
       leafEl.appendChild(scroller);
       return;
@@ -454,6 +813,202 @@
       return;
     }
 
+    leafEl.dataset.leafType = node.type || 'article';
+
+    if (node.type === 'dispatch') {
+      if (!isMicro) {
+        const head = document.createElement('div'); head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.title || 'DISPATCH · 電信抄録')}</span><span class="mod-folio-tag">${cfg.postalMode ? 'POSTAL' : 'LIVE'}</span>`;
+        leafEl.appendChild(head);
+      }
+      const wrap = document.createElement('div');
+      wrap.className = 'disp-wrap';
+      wrap.dataset.dispatchNodeId = node.id;
+      renderDispatchContentInto(wrap, node, isMicro);
+      leafEl.appendChild(wrap);
+      return;
+    }
+
+    if (node.type === 'chronometer') {
+      if (!isMicro) {
+        const head = document.createElement('div'); head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">CHRONOMETER</span><span class="mod-folio-tag" data-chrono-tag="${node.id}">${cfg.mode === 'stopwatch' ? 'STOPWATCH' : 'TIMER'}</span>`;
+        leafEl.appendChild(head);
+      }
+      const wrap = document.createElement('div');
+      wrap.className = 'chrono-wrap';
+      wrap.dataset.chronoNodeId = node.id;
+      const readout = document.createElement('div');
+      readout.className = 'chrono-readout';
+      readout.dataset.chronoReadout = node.id;
+      readout.textContent = formatChronoDisplay(cfg);
+      readout.addEventListener('click', (e) => {
+        if (state.isEditMode) return;
+        e.stopPropagation();
+        toggleChronoRun(cfg);
+        saveState();
+        updateChronoNodesInPlace();
+        playSfx('tap');
+      });
+      wrap.appendChild(readout);
+      const bar = document.createElement('div');
+      bar.className = 'chrono-bar';
+      const fill = document.createElement('div');
+      fill.className = 'chrono-fill';
+      fill.dataset.chronoFill = node.id;
+      fill.style.width = `${computeChronoProgressPct(cfg)}%`;
+      bar.appendChild(fill);
+      wrap.appendChild(bar);
+      if (!isMicro) {
+        const btns = document.createElement('div');
+        btns.className = 'chrono-btns';
+        btns.addEventListener('pointerdown', (e) => e.stopPropagation());
+        btns.addEventListener('click', (e) => e.stopPropagation());
+        [
+          { lbl: '15m', act: () => startChronoTimer(cfg, 15 * 60 * 1000) },
+          { lbl: '25m', act: () => startChronoTimer(cfg, 25 * 60 * 1000) },
+          { lbl: '50m', act: () => startChronoTimer(cfg, 50 * 60 * 1000) },
+          { lbl: cfg.mode === 'stopwatch' && cfg.running ? 'STOP' : 'SW', act: () => toggleChronoStopwatch(cfg) }
+        ].forEach(spec => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'chrono-btn';
+          b.textContent = spec.lbl;
+          b.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            spec.act();
+            saveState();
+            updateChronoNodesInPlace();
+            playSfx('snap');
+          });
+          btns.appendChild(b);
+        });
+        wrap.appendChild(btns);
+      }
+      leafEl.appendChild(wrap);
+      return;
+    }
+
+    if (node.type === 'gauge') {
+      if (!isMicro) {
+        const head = document.createElement('div'); head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">GAUGE · 検針盤</span><span class="mod-folio-tag">TELEMETRY</span>`;
+        leafEl.appendChild(head);
+      }
+      const wrap = document.createElement('div');
+      wrap.className = 'gauge-wrap';
+      wrap.dataset.gaugeNodeId = node.id;
+      renderGaugeContentInto(wrap);
+      leafEl.appendChild(wrap);
+      return;
+    }
+
+    if (node.type === 'tally') {
+      if (!Array.isArray(cfg.habits) || !cfg.habits.length) {
+        cfg.habits = [
+          { id: nextId(), name: '読書', log: {} },
+          { id: nextId(), name: '散歩', log: {} },
+          { id: nextId(), name: '単語', log: {} },
+          { id: nextId(), name: '水分', log: {} }
+        ];
+      }
+      if (!isMicro) {
+        const head = document.createElement('div'); head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.title || 'TALLY · 日課')}</span><span class="mod-folio-tag">7D RHYTHM</span>`;
+        leafEl.appendChild(head);
+      }
+      const list = document.createElement('div');
+      list.className = 'tally-list';
+      const todayKey = getTodayDateKey();
+      const last7 = getLastNDaysKeys(7);
+      const renderTallyRows = () => {
+        list.innerHTML = '';
+        cfg.habits.forEach(h => {
+          if (!h.log || typeof h.log !== 'object') h.log = {};
+          const cnt = Number(h.log[todayKey]) || 0;
+          const row = document.createElement('div');
+          row.className = 'tally-row';
+          const dotsHtml = last7.map(k => `<span class="tally-dot${(Number(h.log[k]) || 0) > 0 ? ' is-on' : ''}"></span>`).join('');
+          row.innerHTML = `<span class="tally-name">${escapeHtml(h.name || '日課')}</span><span class="tally-marks">${escapeHtml(formatTallyMarks(cnt))}</span><span class="tally-dots">${dotsHtml}</span>`;
+          row.addEventListener('click', (e) => {
+            if (state.isEditMode) return;
+            e.stopPropagation();
+            h.log[todayKey] = (Number(h.log[todayKey]) || 0) + 1;
+            saveState();
+            renderTallyRows();
+            playSfx('tap');
+          });
+          list.appendChild(row);
+        });
+      };
+      renderTallyRows();
+      leafEl.appendChild(list);
+      return;
+    }
+
+    if (node.type === 'epigraph') {
+      const entries = parseEpigraphEntries(cfg.entries);
+      if (!isMicro) {
+        const head = document.createElement('div'); head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.title || 'EPIGRAPH · 寸言')}</span><span class="mod-folio-tag">${entries.length} LINES</span>`;
+        leafEl.appendChild(head);
+      }
+      const wrap = document.createElement('div');
+      wrap.className = 'epi-wrap';
+      const dayIdx = Math.floor(Date.now() / 86400000);
+      const curIdx = (dayIdx + (Number(cfg.offset) || 0)) % Math.max(1, entries.length);
+      const item = entries[curIdx] || { text: 'タップまたは編集から好きな一節・英単語を登録できます。', src: 'MERIDIAN' };
+      wrap.innerHTML = `<div class="epi-quote">${escapeHtml(item.text)}</div>${item.src ? `<div class="epi-src">— ${escapeHtml(item.src)}</div>` : ''}`;
+      wrap.addEventListener('click', (e) => {
+        if (state.isEditMode) return;
+        e.stopPropagation();
+        cfg.offset = ((Number(cfg.offset) || 0) + 1) % Math.max(1, entries.length);
+        saveState();
+        const nextIdx = (dayIdx + cfg.offset) % Math.max(1, entries.length);
+        const nxt = entries[nextIdx] || item;
+        wrap.innerHTML = `<div class="epi-quote">${escapeHtml(nxt.text)}</div>${nxt.src ? `<div class="epi-src">— ${escapeHtml(nxt.src)}</div>` : ''}`;
+        playSfx('tap');
+      });
+      leafEl.appendChild(wrap);
+      return;
+    }
+
+    if (node.type === 'timetable') {
+      if (!isMicro) {
+        const head = document.createElement('div'); head.className = 'mod-head';
+        head.innerHTML = `<span class="mod-kicker is-banner">TIMETABLE · 時刻表</span><span class="mod-folio-tag">${HAS_ANDROID_BRIDGE && androidUpcomingEvents.granted ? 'SYNC' : 'PLAN'}</span>`;
+        leafEl.appendChild(head);
+      }
+      const list = document.createElement('div');
+      list.className = 'tt-list';
+      const nowMs = Date.now();
+      const manualEvs = parseManualTimetable(cfg.manualItems);
+      const syncEvs = (HAS_ANDROID_BRIDGE && androidUpcomingEvents.granted && Array.isArray(androidUpcomingEvents.events))
+        ? androidUpcomingEvents.events
+        : [];
+      const evs = [...manualEvs, ...syncEvs].slice(0, 6);
+      if (!evs.length) {
+        list.innerHTML = `<div class="disp-empty">直近の予定はありません</div>`;
+      } else {
+        evs.forEach((ev, i) => {
+          const row = document.createElement('div');
+          const isNow = ev.startMs && ev.endMs ? (nowMs >= ev.startMs && nowMs <= ev.endMs) : (i === 0);
+          row.className = 'tt-row' + (isNow ? ' is-now' : '');
+          let timeStr = ev.timeLabel || '';
+          if (!timeStr && ev.startMs) {
+            const dt = new Date(ev.startMs);
+            timeStr = ev.allDay
+              ? `${dt.getMonth() + 1}/${dt.getDate()}`
+              : `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+          }
+          row.innerHTML = `<span class="tt-time">${escapeHtml(timeStr || '--:--')}</span><span class="tt-rail"></span><span class="tt-title">${escapeHtml(ev.title || '予定')}</span>`;
+          list.appendChild(row);
+        });
+      }
+      leafEl.appendChild(list);
+      return;
+    }
+
     if (node.type === 'phonograph') {
       if (!isMicro) {
         const head = document.createElement('div'); head.className = 'mod-head';
@@ -474,6 +1029,7 @@
         const artBox = document.createElement('div'); artBox.className = 'phono-art-box';
         const cv = document.createElement('canvas');
         artBox.appendChild(cv);
+        cv.dataset.artKey = m.artDataUrl ? `${m.artDataUrl.length}:${m.artDataUrl.slice(-24)}` : 'none';
         if (m.artDataUrl) {
           drawHalftoneImageToCanvas(cv, m.artDataUrl, 56);
         } else {
@@ -486,10 +1042,22 @@
       const art = document.createElement('div'); art.className = 'phono-artist'; art.textContent = m.artist || '';
       meta.appendChild(ttl); meta.appendChild(art);
       if (m.durationMs > 0) {
-        const pct = Math.max(0, Math.min(100, Math.round((m.positionMs / m.durationMs) * 100)));
-        const prog = document.createElement('div'); prog.className = 'phono-prog';
-        prog.innerHTML = `<div class="phono-prog-fill" style="width:${pct}%"></div>`;
-        meta.appendChild(prog);
+        const curPos = getCurrentMediaPositionMs(m);
+        const pct = Math.max(0, Math.min(100, (curPos / m.durationMs) * 100));
+        const sw = document.createElement('div'); sw.className = 'phono-seek-wrap';
+        sw.innerHTML = `<span class="phono-time is-cur">${fmtMediaTime(curPos)}</span><div class="phono-prog"><div class="phono-prog-track"><div class="phono-prog-fill" style="width:${pct.toFixed(2)}%"></div><div class="phono-prog-thumb" style="left:${pct.toFixed(2)}%"></div></div></div><span class="phono-time is-dur">${fmtMediaTime(m.durationMs)}</span>`;
+        bindPhonographSeekbar(sw, () => (HAS_ANDROID_BRIDGE && androidMediaState.active ? androidMediaState : cfg.demoTrack), (targetMs) => {
+          if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaSeekTo) {
+            window.AndroidBridge.mediaSeekTo(targetMs);
+            androidMediaState.positionMs = targetMs;
+            androidMediaState._syncedAt = Date.now();
+            setTimeout(() => { syncAndroidMediaAndCalendar(); refreshPhonographWidgetsInPlace(); }, 250);
+          } else if (cfg.demoTrack) {
+            cfg.demoTrack.positionMs = targetMs;
+          }
+          playSfx('tap');
+        });
+        meta.appendChild(sw);
       }
       main.appendChild(meta);
       wrap.appendChild(main);
@@ -503,16 +1071,30 @@
           b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); playSfx('tap'); });
           return b;
         };
+        const scheduleMediaSync = () => {
+          setTimeout(pollAndroidMediaFast, 260);
+          setTimeout(pollAndroidMediaFast, 750);
+          setTimeout(pollAndroidMediaFast, 1400);
+        };
         ctrls.appendChild(mkBtn('⏮', '', () => {
-          if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaPrev) window.AndroidBridge.mediaPrev();
+          if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaPrev) { window.AndroidBridge.mediaPrev(); scheduleMediaSync(); }
           else if (cfg.demoTrack) { cfg.demoTrack.positionMs = 0; renderBoard(false); }
         }));
         ctrls.appendChild(mkBtn(m.isPlaying ? '❚❚' : '▶', 'is-play', () => {
-          if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaPlayPause) window.AndroidBridge.mediaPlayPause();
-          else if (cfg.demoTrack) { cfg.demoTrack.isPlaying = !cfg.demoTrack.isPlaying; renderBoard(false); }
+          if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaPlayPause) {
+            window.AndroidBridge.mediaPlayPause();
+            if (androidMediaState.active) {
+              androidMediaState.positionMs = getCurrentMediaPositionMs(androidMediaState);
+              androidMediaState.isPlaying = !androidMediaState.isPlaying;
+              androidMediaState._syncedAt = Date.now();
+              _phonoPlayLockUntil = Date.now() + 380;
+              refreshPhonographWidgetsInPlace();
+            }
+            scheduleMediaSync();
+          } else if (cfg.demoTrack) { cfg.demoTrack.isPlaying = !cfg.demoTrack.isPlaying; renderBoard(false); }
         }));
         ctrls.appendChild(mkBtn('⏭', '', () => {
-          if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaNext) window.AndroidBridge.mediaNext();
+          if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaNext) { window.AndroidBridge.mediaNext(); scheduleMediaSync(); }
           else if (cfg.demoTrack) { cfg.demoTrack.positionMs = Math.min(cfg.demoTrack.durationMs, (cfg.demoTrack.positionMs || 0) + 30000); renderBoard(false); }
         }));
         wrap.appendChild(ctrls);
@@ -583,19 +1165,52 @@
     }
 
     if (node.type === 'photo') {
-      const src = cfg.src || makeSpecimenDataUrl(cfg.seed || 0);
       if (!isMicro) {
         const head = document.createElement('div'); head.className = 'mod-head';
         head.innerHTML = `<span class="mod-kicker is-banner">${w < 148 ? 'PLATE' : 'PHOTOGRAVURE'}</span><span class="mod-folio-tag">${escapeHtml(w < 130 ? '' : (cfg.filter || 'HALFTONE'))}</span>`;
         leafEl.appendChild(head);
       }
       const wrap = document.createElement('div'); wrap.className = 'photo-wrap';
+      const fltCls = `flt-${cfg.filter || 'newsprint'}`;
+      const fallbackUrl = makeSpecimenDataUrl(cfg.seed || 0);
       const pImg = document.createElement('img');
-      pImg.className = `photo-img flt-${cfg.filter || 'newsprint'}`;
+      pImg.className = `photo-img ${fltCls}`;
+      pImg.decoding = 'async';
       pImg.alt = cfg.caption || 'Plate';
-      PhotoVault.resolve(cfg.src || '', pImg, makeSpecimenDataUrl(cfg.seed || 0));
+      if (!cfg.src) pImg.src = fallbackUrl;
       applyPhotoCropStyle(pImg, cfg.crop);
       wrap.appendChild(pImg);
+
+      if (cfg.src) {
+        PhotoVault.resolveMedia(cfg.src, fallbackUrl, (meta) => {
+          if (!meta || !meta.url) return;
+          if (meta.isVideo) {
+            const vid = document.createElement('video');
+            vid.className = `photo-video ${fltCls}`;
+            vid.src = meta.url;
+            vid.autoplay = true;
+            vid.loop = true;
+            vid.muted = true;
+            vid.playsInline = true;
+            vid.setAttribute('muted', '');
+            vid.setAttribute('playsinline', '');
+            vid.preload = 'auto';
+            applyPhotoCropStyle(vid, cfg.crop);
+            wrap.classList.add('is-animated-plate');
+            wrap.innerHTML = '';
+            wrap.appendChild(vid);
+            if (!shouldPauseBoardMedia()) vid.play().catch(() => {});
+          } else {
+            pImg.src = meta.url;
+            if (meta.isGif) {
+              pImg.dataset.animated = '1';
+              pImg.dataset.animSrc = meta.url;
+              pImg.dataset.vaultRef = cfg.src;
+              wrap.classList.add('is-animated-plate');
+            }
+          }
+        });
+      }
       leafEl.appendChild(wrap);
       if (!isMicro && !isCompact) {
         const cap = document.createElement('div'); cap.className = 'photo-caption-bar';
@@ -609,8 +1224,11 @@
     const head = document.createElement('div'); head.className = 'mod-head';
     const rssItems = Array.isArray(cfg.rssItems) && cfg.rssItems.length > 1 ? cfg.rssItems : null;
       const rssIdx = rssItems ? Math.max(0, Math.min(rssItems.length - 1, cfg.rssIdx || 0)) : 0;
+      const curRssItem = rssItems ? rssItems[rssIdx] : null;
+      const curAge = (typeof formatRssAge === 'function') ? formatRssAge((curRssItem && curRssItem.pubDateMs) || cfg.pubDateMs || 0) : '';
+      const refreshBtnHtml = cfg.rssUrl ? `<button class="rss-refresh-btn" type="button" title="最新記事へ更新">↻</button>` : '';
       if (rssItems) {
-        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'DISPATCH')}</span><span class="rss-pager"><button class="rss-pg-btn" data-d="-1" type="button">‹</button><span>${rssIdx + 1}/${rssItems.length}</span><button class="rss-pg-btn" data-d="1" type="button">›</button></span>`;
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'DISPATCH')}</span><span class="rss-pager">${curAge ? `<span class="art-age-tag">${escapeHtml(curAge)}</span>` : ''}<button class="rss-pg-btn" data-d="-1" type="button">‹</button><span>${rssIdx + 1}/${rssItems.length}</span><button class="rss-pg-btn" data-d="1" type="button">›</button>${refreshBtnHtml}</span>`;
         head.querySelectorAll('.rss-pg-btn').forEach(b => {
           b.addEventListener('pointerdown', (e) => e.stopPropagation());
           b.addEventListener('click', (e) => {
@@ -620,28 +1238,78 @@
             cfg.headline = rssItems[nextI].title;
             cfg.body = rssItems[nextI].desc || cfg.body;
             cfg.link = rssItems[nextI].link || '';
+            cfg.imageUrl = rssItems[nextI].imageUrl || '';
+            cfg.siteIconUrl = rssItems[nextI].siteIconUrl || cfg.siteIconUrl || '';
+            cfg.pubDateMs = rssItems[nextI].pubDateMs || 0;
             saveState(); renderBoard(false); playSfx('tap');
           });
         });
       } else {
-        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'DISPATCH')}</span><span class="mod-folio-tag">P.${state.depth + 1}</span>`;
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'DISPATCH')}</span><span class="rss-pager">${curAge ? `<span class="art-age-tag">${escapeHtml(curAge)}</span>` : `<span class="mod-folio-tag">P.${state.depth + 1}</span>`}${refreshBtnHtml}</span>`;
+      }
+      const refBtn = head.querySelector('.rss-refresh-btn');
+      if (refBtn) {
+        refBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        refBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          refBtn.classList.add('is-spin');
+          if (typeof syncRssFeed === 'function') await syncRssFeed(false, node);
+          refBtn.classList.remove('is-spin');
+        });
       }
     leafEl.appendChild(head);
+    const isLatin = (typeof isLatinDominantText === 'function') && isLatinDominantText(`${cfg.headline || ''} ${cfg.body || ''}`);
     const artWrap = document.createElement('div'); artWrap.className = 'art-wrap';
     if (w >= 230 && h >= 145) { const rail = document.createElement('div'); rail.className = 'art-side-rail'; rail.textContent = cfg.sideTag || 'EXCLUSIVE'; artWrap.appendChild(rail); }
-    const main = document.createElement('div'); main.className = 'art-main';
+    const main = document.createElement('div'); main.className = 'art-main' + (isLatin ? ' is-latin' : '');
     const hEn = document.createElement('h3'); hEn.className = 'art-headline'; hEn.textContent = cfg.headline || 'SILENT PRESS';
+    if (isLatin) hEn.setAttribute('lang', 'en');
     main.appendChild(hEn);
     if (!isCompact) {
       const deckRow = document.createElement('div'); deckRow.className = 'art-deck-row';
       if (w >= 230 && h >= 150) {
+        const thumbSz = Math.max(58, Math.min(92, Math.floor(Math.min(w * 0.25, h * 0.42))));
         const wbox = document.createElement('div'); wbox.className = 'art-woodcut-box';
-        const cv = document.createElement('canvas');
-        drawWoodcutSolar(cv, Math.max(58, Math.min(92, Math.floor(Math.min(w * 0.25, h * 0.42)))), cfg.figSeed || 1);
-        wbox.appendChild(cv); deckRow.appendChild(wbox);
+        wbox.style.setProperty('--art-thumb-size', `${thumbSz}px`);
+        const curImg = (curRssItem && curRssItem.imageUrl) || cfg.imageUrl || '';
+        const curIcon = (curRssItem && curRssItem.siteIconUrl) || cfg.siteIconUrl || ((typeof getFaviconUrlForLink === 'function' && (cfg.link || cfg.rssUrl)) ? getFaviconUrlForLink(cfg.link || cfg.rssUrl) : '');
+        const drawFallbackSolar = () => {
+          wbox.innerHTML = '';
+          const cv = document.createElement('canvas');
+          drawWoodcutSolar(cv, thumbSz - 6, cfg.figSeed || 1);
+          wbox.appendChild(cv);
+        };
+        const renderSiteIconOrSolar = () => {
+          if (!curIcon) { drawFallbackSolar(); return; }
+          wbox.innerHTML = '';
+          const ic = document.createElement('img');
+          ic.className = 'art-site-icon';
+          ic.src = curIcon;
+          ic.alt = '';
+          ic.loading = 'lazy';
+          ic.referrerPolicy = 'no-referrer';
+          ic.onerror = drawFallbackSolar;
+          wbox.appendChild(ic);
+        };
+        if (curImg) {
+          const im = document.createElement('img');
+          im.className = 'art-thumb-img';
+          im.src = curImg;
+          im.alt = '';
+          im.loading = 'lazy';
+          im.referrerPolicy = 'no-referrer';
+          im.onerror = renderSiteIconOrSolar;
+          wbox.appendChild(im);
+        } else if (curIcon) {
+          renderSiteIconOrSolar();
+        } else {
+          drawFallbackSolar();
+        }
+        deckRow.appendChild(wbox);
       }
       const cols = document.createElement('div');
       cols.className = 'art-columns' + (w >= 280 ? ' is-two-col' : '') + (h >= 135 ? ' has-dropcap' : '');
+      if (isLatin) cols.setAttribute('lang', 'en');
       cols.textContent = cfg.body || '';
       deckRow.appendChild(cols); main.appendChild(deckRow);
     }
@@ -758,116 +1426,389 @@
     container.appendChild(splitEl);
   }
 
-  function renderBoard(animateGC = false) {
-    liveCanvases.clocks = []; liveCanvases.weathers = [];
+  // v43: Zero-Rebuild Folio DOM Cache (instant 60fps page switches + live neighbor swipe)
+  const folioDomCache = new Map();
+  const FOLIO_CACHE_MAX = 8;
+  let folioCacheRev = 1;
+  let activeFolioEntry = null;
+  let prewarmTimer = null;
+  let deferredSaveTimer = null;
+
+  function scheduleSaveState(delayMs = 240) {
+    if (deferredSaveTimer) clearTimeout(deferredSaveTimer);
+    deferredSaveTimer = setTimeout(() => {
+      deferredSaveTimer = null;
+      saveState();
+    }, delayMs);
+  }
+
+  function invalidateFolioCache(specificKey = null) {
+    if (prewarmTimer) { clearTimeout(prewarmTimer); prewarmTimer = null; }
+    if (specificKey !== null) {
+      folioDomCache.delete(String(specificKey));
+    } else {
+      folioDomCache.clear();
+      folioCacheRev++;
+    }
+  }
+
+  function shouldPauseBoardMedia() {
+    if (document.hidden) return true;
+    if (viewer && viewer.classList.contains('is-open')) return true;
+    if (document.querySelector('.sheet-backdrop.is-open')) return true;
+    return false;
+  }
+
+  function setContainerMediaPaused(container, paused) {
+    if (!container) return;
+    container.querySelectorAll('video.photo-video').forEach(v => {
+      if (paused) { try { v.pause(); } catch (_) {} }
+      else { v.play().catch(() => {}); }
+    });
+    container.querySelectorAll('img[data-animated="1"]').forEach(img => {
+      const animSrc = img.dataset.animSrc;
+      if (!animSrc) return;
+      if (paused) {
+        if (img.dataset.gifPaused === '1') return;
+        const still = PhotoVault.getStillFrame(img.dataset.vaultRef || '', img);
+        if (still) {
+          img.dataset.gifPaused = '1';
+          img.src = still;
+        }
+      } else if (img.dataset.gifPaused === '1') {
+        img.dataset.gifPaused = '0';
+        img.src = animSrc;
+      }
+    });
+  }
+
+  function syncBoardMediaPlayback() {
+    setContainerMediaPaused(boardEl, shouldPauseBoardMedia());
+  }
+
+  document.addEventListener('visibilitychange', syncBoardMediaPlayback);
+
+  function savePageScroll(pageEl) {
+    if (!pageEl) return;
+    pageEl.querySelectorAll('.shelf-scroll, .art-body').forEach(el => {
+      el._savedScrollTop = el.scrollTop;
+    });
+    pageEl.querySelectorAll('video.photo-video').forEach(v => { try { v.pause(); } catch (_) {} });
+  }
+
+  function restorePageScroll(pageEl) {
+    if (!pageEl) return;
+    pageEl.querySelectorAll('.shelf-scroll, .art-body').forEach(el => {
+      if (typeof el._savedScrollTop === 'number' && el._savedScrollTop > 0) {
+        el.scrollTop = el._savedScrollTop;
+      }
+    });
+  }
+
+  function boardKeyFor(depth, stack) {
+    return (stack && stack.length > 0) ? stack[stack.length - 1].id : String(depth);
+  }
+
+  function buildFolioEntry(targetDepth, targetStack, W, H, animateGC = false) {
+    const prevDepth = state.depth;
+    const prevStack = state.boardStack;
+    const prevClocks = liveCanvases.clocks;
+    const prevWeathers = liveCanvases.weathers;
+    const clocks = [];
+    const weathers = [];
+    const pageEl = document.createElement('div');
+    pageEl.className = 'folio-page';
+    const key = boardKeyFor(targetDepth, targetStack);
+    pageEl.dataset.boardKey = key;
+
+    try {
+      state.depth = targetDepth;
+      state.boardStack = targetStack;
+      liveCanvases.clocks = clocks;
+      liveCanvases.weathers = weathers;
+
+      const curCoreMode = getBoardCoreMode();
+      const curCoreRatio = getBoardCoreRatio();
+      const plates = computeGoldenPlates(W, H, getBoardDensity(), curCoreMode, curCoreRatio);
+      plates.forEach((p, idx) => {
+        const el = document.createElement('section');
+        el.className = 'macro-plate' + (p.isCore ? ' is-core' : '') + (p.isCore && state.isEditMode && state.selectedCore ? ' is-selected' : '');
+        el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; el.style.width = `${p.w}px`; el.style.height = `${p.h}px`;
+        if (animateGC) {
+          el.classList.add('is-gc-enter');
+          el.style.setProperty('--gc-delay', `${idx * 55}ms`);
+          el.addEventListener('animationend', () => { el.classList.remove('is-gc-enter'); el.style.transform = 'none'; }, { once: true });
+        }
+        if (p.isCore) {
+          const minS = Math.min(p.w, p.h);
+          const isMicro = minS < 66, isCompact = !isMicro && (p.w < 115 || p.h < 105);
+          if (isCompact) el.classList.add('core-compact');
+          if (isMicro) el.classList.add('core-micro');
+
+          const rule = document.createElement('div');
+          rule.className = 'core-resize-rule ' + (p.coreSplitVert ? 'is-v' : 'is-h');
+          rule.title = 'ドラッグして黒い核のサイズを変更';
+          let cDrag = null;
+          rule.addEventListener('pointerdown', (ev) => {
+            if (!state.isEditMode) return;
+            ev.stopPropagation();
+            rule.setPointerCapture(ev.pointerId);
+            pushLayoutUndo();
+            const curSz = p.coreSplitVert ? p.w : p.h;
+            const span = Math.max(120, p.coreSpan || (p.coreSplitVert ? W : H));
+            cDrag = { id: ev.pointerId, startPos: p.coreSplitVert ? ev.clientX : ev.clientY, startSz: curSz, span, vert: Boolean(p.coreSplitVert) };
+          });
+          rule.addEventListener('pointermove', (ev) => {
+            if (!cDrag || cDrag.id !== ev.pointerId) return;
+            ev.stopPropagation();
+            const delta = (cDrag.vert ? ev.clientX : ev.clientY) - cDrag.startPos;
+            const newSz = cDrag.startSz - delta;
+            const newRatio = Math.max(0.08, Math.min(0.62, newSz / cDrag.span));
+            setBoardCoreRatio(newRatio);
+            renderBoard(false);
+          });
+          const endCoreDrag = (ev) => {
+            if (!cDrag || cDrag.id !== ev.pointerId) return;
+            cDrag = null;
+            saveState();
+            playSfx('snap');
+          };
+          rule.addEventListener('pointerup', endCoreDrag);
+          rule.addEventListener('pointercancel', endCoreDrag);
+          el.appendChild(rule);
+
+          const inner = document.createElement('div'); inner.className = 'core-inner';
+          inner.appendChild(createCoreEmblemSvg(isMicro ? Math.min(24, minS - 14) : (isCompact ? 26 : 36)));
+          const lbl = document.createElement('div'); lbl.className = 'core-folio-label'; lbl.textContent = `FOLIO ${String(targetDepth + 1).padStart(2, '0')}`;
+          const sub = document.createElement('div'); sub.className = 'core-sub'; sub.textContent = 'ROLL · CASCADE';
+          const editAct = document.createElement('div'); editAct.className = 'core-edit-actions';
+          const btnMini = document.createElement('button'); btnMini.type = 'button'; btnMini.className = 'core-edit-btn';
+          btnMini.textContent = (curCoreMode === 'mini' || curCoreRatio !== null) ? '標準に戻す' : '極小化';
+          btnMini.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            pushLayoutUndo();
+            if (curCoreMode === 'mini' || curCoreRatio !== null) {
+              setBoardCoreMode('auto');
+              setBoardCoreRatio(null);
+              showToast('黒い核を標準サイズに戻しました', true);
+            } else {
+              setBoardCoreMode('mini');
+              showToast('黒い核を極小化しました', true);
+            }
+            saveState(); playSfx('snap'); renderBoard(false);
+          });
+          const btnHide = document.createElement('button'); btnHide.type = 'button'; btnHide.className = 'core-edit-btn danger';
+          btnHide.textContent = '✕ 隠す(全面)';
+          btnHide.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            pushLayoutUndo();
+            state.selectedCore = false;
+            setBoardCoreMode('hidden');
+            saveState(); playSfx('snap'); renderBoard(false);
+            showToast('黒い核を非表示にしました（下部バー「◯ 核」で復元可）', true);
+          });
+          editAct.appendChild(btnMini); editAct.appendChild(btnHide);
+          inner.appendChild(lbl); inner.appendChild(sub); inner.appendChild(editAct); el.appendChild(inner);
+          el.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (state.isEditMode) {
+              state.selectedCore = true;
+              state.selectedLeafId = null;
+              updateSelectionUi();
+              playSfx('tap');
+              showToast('黒い核を選択中：境界線をスライドしてサイズ変更できます');
+              return;
+            }
+            diveToDepth(state.depth + 1, el);
+          });
+        } else {
+          renderBspNode(getPlateTree(targetDepth, idx), el, p.w, p.h);
+        }
+        pageEl.appendChild(el);
+      });
+    } finally {
+      state.depth = prevDepth;
+      state.boardStack = prevStack;
+      liveCanvases.clocks = prevClocks;
+      liveCanvases.weathers = prevWeathers;
+    }
+
+    const entry = {
+      key,
+      el: pageEl,
+      clocks,
+      weathers,
+      weathersDrawn: false,
+      w: Math.round(W),
+      h: Math.round(H),
+      rev: folioCacheRev,
+      badgeVer: badgeVersion,
+      editMode: Boolean(state.isEditMode)
+    };
+    if (!state.isEditMode && !animateGC) {
+      if (folioDomCache.has(key)) folioDomCache.delete(key);
+      folioDomCache.set(key, entry);
+      if (folioDomCache.size > FOLIO_CACHE_MAX) {
+        const oldestKey = folioDomCache.keys().next().value;
+        if (oldestKey !== key && (!activeFolioEntry || oldestKey !== activeFolioEntry.key)) {
+          folioDomCache.delete(oldestKey);
+        }
+      }
+    }
+    return entry;
+  }
+
+  function getOrBuildFolioEntry(targetDepth, targetStack, W, H, forceRebuild = false) {
+    const key = boardKeyFor(targetDepth, targetStack);
+    const rw = Math.round(W), rh = Math.round(H);
+    if (!forceRebuild && !state.isEditMode) {
+      const cached = folioDomCache.get(key);
+      if (cached && cached.rev === folioCacheRev && cached.w === rw && cached.h === rh && !cached.editMode) {
+        // Touch LRU order
+        folioDomCache.delete(key);
+        folioDomCache.set(key, cached);
+        return cached;
+      }
+    }
+    return buildFolioEntry(targetDepth, targetStack, W, H, false);
+  }
+
+  function hydrateLazyIconsInContainer(rootEl) {
+    if (!rootEl || !HAS_ANDROID_BRIDGE || state.nativeIcons === false) return;
+    if (!rootEl.isConnected) return;
+    const pending = Array.from(rootEl.querySelectorAll('.sq-tile[data-lazy-icon]'));
+    if (!pending.length) return;
+    let idx = 0;
+    const pump = () => {
+      if (!rootEl.isConnected) return;
+      const end = Math.min(pending.length, idx + 20);
+      for (; idx < end; idx++) {
+        const t = pending[idx];
+        const pkg = t.dataset.lazyIcon;
+        if (!pkg) continue;
+        const isHatch = t.dataset.lazyStyle === 'hatching';
+        delete t.dataset.lazyIcon;
+        delete t.dataset.lazyStyle;
+        const iconUrl = isHatch ? getNativeHatchedIcon(pkg) : getNativeCopperplateIcon(pkg);
+        if (iconUrl) {
+          const gl = t.querySelector('.sq-tile-glyph');
+          if (gl) {
+            const im = document.createElement('img');
+            im.className = 'sq-tile-icon';
+            im.decoding = 'async';
+            im.src = iconUrl;
+            im.alt = '';
+            gl.replaceWith(im);
+          }
+        }
+      }
+      if (idx < pending.length) requestAnimationFrame(pump);
+    };
+    requestAnimationFrame(pump);
+  }
+
+  function syncEntryBadgesIfNeeded(entry) {
+    if (!entry || entry.badgeVer === badgeVersion) return;
+    entry.badgeVer = badgeVersion;
+    entry.el.querySelectorAll('.sq-tile[data-pkg]').forEach(tile => {
+      const pkg = tile.dataset.pkg;
+      const cnt = pkg ? (androidBadges[pkg] || 0) : 0;
+      let b = tile.querySelector('.sq-tile-badge');
+      if (cnt > 0) {
+        if (!b) { b = document.createElement('span'); b.className = 'sq-tile-badge'; tile.appendChild(b); }
+        b.textContent = cnt > 99 ? '99+' : String(cnt);
+      } else if (b) {
+        b.remove();
+      }
+    });
+  }
+
+  function scheduleNeighborPrewarm() {
+    if (prewarmTimer) clearTimeout(prewarmTimer);
+    if (state.isEditMode || state.isAnimating) return;
+    prewarmTimer = setTimeout(() => {
+      prewarmTimer = null;
+      if (document.hidden || state.isEditMode || state.isAnimating || bGesture || mGesture || isSwipeSettling) return;
+      const rect = boardWrap.getBoundingClientRect();
+      const W = Math.max(240, rect.width), H = Math.max(240, rect.height);
+      const targets = [];
+      const nextT = getSwipeTarget(1);
+      const prevT = getSwipeTarget(-1);
+      if (nextT) targets.push(nextT);
+      if (prevT) targets.push(prevT);
+      const warmOne = (i) => {
+        if (i >= targets.length || document.hidden || state.isEditMode || bGesture || mGesture || isSwipeSettling) return;
+        const t = targets[i];
+        const key = boardKeyFor(t.depth, t.stack);
+        const cached = folioDomCache.get(key);
+        if (!cached || cached.rev !== folioCacheRev || cached.w !== Math.round(W) || cached.h !== Math.round(H)) {
+          const built = buildFolioEntry(t.depth, t.stack, W, H, false);
+          if (built.weathers.length) {
+            built.weathers.forEach(item => drawWeatherCurve(item.canvas, item.seed, null, item.hpa));
+            built.weathersDrawn = true;
+          }
+        }
+        if (i + 1 < targets.length) {
+          prewarmTimer = setTimeout(() => warmOne(i + 1), 160);
+        }
+      };
+      warmOne(0);
+    }, 380);
+  }
+
+  function activateFolioEntry(entry, fromCache = false) {
+    if (activeFolioEntry && activeFolioEntry.el && activeFolioEntry !== entry) {
+      savePageScroll(activeFolioEntry.el);
+    }
+    boardEl.innerHTML = '';
+    boardEl.appendChild(entry.el);
+    activeFolioEntry = entry;
+    liveCanvases.clocks = entry.clocks;
+    liveCanvases.weathers = entry.weathers;
+    restorePageScroll(entry.el);
+
+    if (!entry.weathersDrawn && entry.weathers.length) {
+      requestAnimationFrame(() => {
+        entry.weathers.forEach(item => drawWeatherCurve(item.canvas, item.seed, null, item.hpa));
+        entry.weathersDrawn = true;
+      });
+    }
+    if (fromCache) {
+      syncEntryBadgesIfNeeded(entry);
+      if (entry.el.querySelector('[data-leaf-type="phonograph"]')) refreshPhonographWidgetsInPlace();
+      if (entry.clocks.length || entry.el.querySelector('[data-live-clock]')) updateLiveClocks();
+    }
+    updateHeaderUi();
+    const _vd = document.getElementById('valDensity');
+    if (_vd) _vd.textContent = `${getBoardDensity()} Plates`;
+    updateSelectionUi();
+    syncBoardMediaPlayback();
+    hydrateLazyIconsInContainer(entry.el);
+    scheduleNeighborPrewarm();
+  }
+
+  function renderBoard(animateGC = false, opts = null) {
+    const reuseCache = Boolean(opts && opts.reuseCache && !animateGC && !state.isEditMode);
+    if (!reuseCache) {
+      invalidateFolioCache();
+    }
     const rect = boardWrap.getBoundingClientRect();
     const W = Math.max(240, rect.width), H = Math.max(240, rect.height);
-    boardEl.innerHTML = '';
+    const key = currentBoardKey();
+    const rw = Math.round(W), rh = Math.round(H);
 
-    const curCoreMode = getBoardCoreMode();
-    const curCoreRatio = getBoardCoreRatio();
-    const plates = computeGoldenPlates(W, H, getBoardDensity(), curCoreMode, curCoreRatio);
-    plates.forEach((p, idx) => {
-      const el = document.createElement('section');
-      el.className = 'macro-plate' + (p.isCore ? ' is-core' : '') + (p.isCore && state.isEditMode && state.selectedCore ? ' is-selected' : '');
-      el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; el.style.width = `${p.w}px`; el.style.height = `${p.h}px`;
-      if (animateGC) {
-        el.classList.add('is-gc-enter');
-        el.style.setProperty('--gc-delay', `${idx * 55}ms`);
-        el.addEventListener('animationend', () => { el.classList.remove('is-gc-enter'); el.style.transform = 'none'; }, { once: true });
+    if (reuseCache) {
+      const cached = folioDomCache.get(key);
+      if (cached && cached.rev === folioCacheRev && cached.w === rw && cached.h === rh && !cached.editMode) {
+        folioDomCache.delete(key);
+        folioDomCache.set(key, cached);
+        activateFolioEntry(cached, true);
+        return;
       }
-      if (p.isCore) {
-        const minS = Math.min(p.w, p.h);
-        const isMicro = minS < 66, isCompact = !isMicro && (p.w < 115 || p.h < 105);
-        if (isCompact) el.classList.add('core-compact');
-        if (isMicro) el.classList.add('core-micro');
+    }
 
-        // Draggable border handle along the seam between editable plates and Black Core
-        const rule = document.createElement('div');
-        rule.className = 'core-resize-rule ' + (p.coreSplitVert ? 'is-v' : 'is-h');
-        rule.title = 'ドラッグして黒い核のサイズを変更';
-        let cDrag = null;
-        rule.addEventListener('pointerdown', (ev) => {
-          if (!state.isEditMode) return;
-          ev.stopPropagation();
-          rule.setPointerCapture(ev.pointerId);
-          pushLayoutUndo();
-          const curSz = p.coreSplitVert ? p.w : p.h;
-          const span = Math.max(120, p.coreSpan || (p.coreSplitVert ? W : H));
-          cDrag = { id: ev.pointerId, startPos: p.coreSplitVert ? ev.clientX : ev.clientY, startSz: curSz, span, vert: Boolean(p.coreSplitVert) };
-        });
-        rule.addEventListener('pointermove', (ev) => {
-          if (!cDrag || cDrag.id !== ev.pointerId) return;
-          ev.stopPropagation();
-          const delta = (cDrag.vert ? ev.clientX : ev.clientY) - cDrag.startPos;
-          const newSz = cDrag.startSz - delta;
-          const newRatio = Math.max(0.08, Math.min(0.62, newSz / cDrag.span));
-          setBoardCoreRatio(newRatio);
-          renderBoard(false);
-        });
-        const endCoreDrag = (ev) => {
-          if (!cDrag || cDrag.id !== ev.pointerId) return;
-          cDrag = null;
-          saveState();
-          playSfx('snap');
-        };
-        rule.addEventListener('pointerup', endCoreDrag);
-        rule.addEventListener('pointercancel', endCoreDrag);
-        el.appendChild(rule);
-
-        const inner = document.createElement('div'); inner.className = 'core-inner';
-        inner.appendChild(createCoreEmblemSvg(isMicro ? Math.min(24, minS - 14) : (isCompact ? 26 : 36)));
-        const lbl = document.createElement('div'); lbl.className = 'core-folio-label'; lbl.textContent = `FOLIO ${String(state.depth + 1).padStart(2, '0')}`;
-        const sub = document.createElement('div'); sub.className = 'core-sub'; sub.textContent = 'ROLL · CASCADE';
-        const editAct = document.createElement('div'); editAct.className = 'core-edit-actions';
-        const btnMini = document.createElement('button'); btnMini.type = 'button'; btnMini.className = 'core-edit-btn';
-        btnMini.textContent = (curCoreMode === 'mini' || curCoreRatio !== null) ? '標準に戻す' : '極小化';
-        btnMini.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          pushLayoutUndo();
-          if (curCoreMode === 'mini' || curCoreRatio !== null) {
-            setBoardCoreMode('auto');
-            setBoardCoreRatio(null);
-            showToast('黒い核を標準サイズに戻しました', true);
-          } else {
-            setBoardCoreMode('mini');
-            showToast('黒い核を極小化しました', true);
-          }
-          saveState(); playSfx('snap'); renderBoard(false);
-        });
-        const btnHide = document.createElement('button'); btnHide.type = 'button'; btnHide.className = 'core-edit-btn danger';
-        btnHide.textContent = '✕ 隠す(全面)';
-        btnHide.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          pushLayoutUndo();
-          state.selectedCore = false;
-          setBoardCoreMode('hidden');
-          saveState(); playSfx('snap'); renderBoard(false);
-          showToast('黒い核を非表示にしました（下部バー「◯ 核」で復元可）', true);
-        });
-        editAct.appendChild(btnMini); editAct.appendChild(btnHide);
-        inner.appendChild(lbl); inner.appendChild(sub); inner.appendChild(editAct); el.appendChild(inner);
-        el.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (state.isEditMode) {
-            state.selectedCore = true;
-            state.selectedLeafId = null;
-            updateSelectionUi();
-            playSfx('tap');
-            showToast('黒い核を選択中：境界線をスライドしてサイズ変更できます');
-            return;
-          }
-          diveToDepth(state.depth + 1, el);
-        });
-      } else {
-        renderBspNode(getPlateTree(state.depth, idx), el, p.w, p.h);
-      }
-      boardEl.appendChild(el);
-    });
-
-    requestAnimationFrame(() => liveCanvases.weathers.forEach(item => drawWeatherCurve(item.canvas, item.seed, null, item.hpa)));
-    updateHeaderUi(); const _vd = document.getElementById("valDensity"); if (_vd) _vd.textContent = `${getBoardDensity()} Plates`;
-    updateSelectionUi();
+    const entry = buildFolioEntry(state.depth, state.boardStack.slice(), W, H, animateGC);
+    activateFolioEntry(entry, false);
   }
 
   function updateHeaderUi() {
@@ -877,6 +1818,7 @@
     const baseSec = EDITION_NAMES[state.depth] || `第${state.depth}面：無限新聞`;
     const subTrail = state.boardStack.length ? ' › ' + state.boardStack.map(b => b.title).join(' › ') : '';
     document.getElementById('editionSection').textContent = baseSec + subTrail;
+    if (typeof renderBookmarkRibbonBar === 'function') renderBookmarkRibbonBar();
     document.getElementById('editionModeLabel').textContent =
       state.mech === 'instant' ? '0ms' : state.mech === 'fractal' ? 'VORTEX' : state.mech === 'spiral-roll' ? 'SPIRAL' : state.mech === 'clockwork-vortex' ? 'ESCAPE' : state.mech === 'roll-cascade' ? 'CUBE' : state.mech === 'q-cascade' ? 'QUAD' : 'ROLL';
     document.getElementById('btnUp').disabled = (state.depth === 0 && state.boardStack.length === 0);
@@ -1119,7 +2061,7 @@
     runPythagoraAndCascade(originEl, () => {
       state.boardStack.push({ id: targetId, title: title || 'SUB-FOLIO' });
       state.selectedLeafId = null;
-      renderBoard(state.mech === 'gc-roll');
+      renderBoard(state.mech === 'gc-roll', { reuseCache: true });
     });
   }
   function goUpLevel() {
@@ -1127,7 +2069,7 @@
       runPythagoraAndCascade(null, () => {
         state.boardStack.pop();
         state.selectedLeafId = null;
-        renderBoard(state.mech === 'gc-roll');
+        renderBoard(state.mech === 'gc-roll', { reuseCache: true });
       });
       return;
     }
@@ -1156,15 +2098,28 @@
       if (isPhoto) {
         document.getElementById('viewerKicker').textContent = cfg.caption || 'PHOTOGRAVURE';
         document.getElementById('viewerHint').textContent = 'タップでUI非表示 / 下部で印刷モード切替 / ↓で戻る';
-        viewerContent.innerHTML = `<img id="viewerPhotoImg" class="viewer-photo-img flt-original" alt="">`;
-        PhotoVault.resolve(cfg.src || '', document.getElementById('viewerPhotoImg'), makeSpecimenDataUrl(cfg.seed || 0));
+        viewerContent.innerHTML = `<img id="viewerPhotoImg" class="viewer-photo-img flt-original" decoding="async" alt="">`;
+        PhotoVault.resolveMedia(cfg.src || '', makeSpecimenDataUrl(cfg.seed || 0), (meta) => {
+          if (!meta || !meta.url) return;
+          if (meta.isVideo) {
+            viewerContent.innerHTML = `<video id="viewerPhotoImg" class="viewer-photo-video flt-original" autoplay loop muted playsinline></video>`;
+            const v = document.getElementById('viewerPhotoImg');
+            if (v) { v.src = meta.url; v.muted = true; v.play().catch(() => {}); }
+          } else {
+            const img = document.getElementById('viewerPhotoImg');
+            if (img) img.src = meta.url;
+          }
+        });
         const bar = document.createElement('div');
         bar.className = 'photo-filter-bar'; bar.id = 'photoFltBar';
         bar.innerHTML = `<button class="photo-flt-btn is-active" data-f="original" type="button">原画</button><button class="photo-flt-btn" data-f="halftone" type="button">網点</button><button class="photo-flt-btn" data-f="etching" type="button">銅版</button>`;
         bar.querySelectorAll('.photo-flt-btn').forEach(b => b.addEventListener('click', (e) => {
           e.stopPropagation();
-          const img = document.getElementById('viewerPhotoImg');
-          if (img) img.className = `viewer-photo-img flt-${b.dataset.f}`;
+          const mediaEl = document.getElementById('viewerPhotoImg');
+          if (mediaEl) {
+            const baseCls = mediaEl.tagName === 'VIDEO' ? 'viewer-photo-video' : 'viewer-photo-img';
+            mediaEl.className = `${baseCls} flt-${b.dataset.f}`;
+          }
           bar.querySelectorAll('.photo-flt-btn').forEach(x => x.classList.toggle('is-active', x === b));
           playSfx('snap');
         }));
@@ -1384,6 +2339,71 @@
           </div>`;
         viewerContent.querySelector('#vAlmPerm')?.addEventListener('click', () => window.AndroidBridge?.requestCalendarPermission?.());
         viewerContent.querySelector('#vAlmEdit')?.addEventListener('click', () => { closeViewer(); state.selectedLeafId = node.id; updateSelectionUi(); openModInspector(node.id); });
+      } else if (node.type === 'dispatch') {
+        document.getElementById('viewerKicker').textContent = 'DISPATCH · 電信抄録';
+        document.getElementById('viewerHint').textContent = 'タップでアプリ起動 / ↓フリックで戻る';
+        const list = Array.isArray(androidNotifications) ? androidNotifications : [];
+        const rowsHtml = list.length
+          ? list.map((it, i) => {
+              const dt = new Date(it.timeMs || Date.now());
+              const tm = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+              return `<div class="disp-row" data-vdisp-idx="${i}" style="padding:8px 4px"><div class="disp-row-top"><span class="disp-app">${escapeHtml(it.appName || 'WIRE')}</span><span class="disp-time">${tm}</span></div><div class="disp-line" style="white-space:normal;font-size:13px">${escapeHtml([it.title, it.text].filter(Boolean).join(' — '))}</div></div>`;
+            }).join('')
+          : `<div class="disp-empty" style="min-height:36vh">現在届いている通知はありません</div>`;
+        viewerContent.innerHTML = `<div style="max-width:520px;margin:0 auto">${rowsHtml}<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">${HAS_ANDROID_BRIDGE ? `<button class="action-btn primary" id="vDispPerm" type="button" style="width:auto;padding:8px 14px">通知アクセス設定</button>` : ''}<button class="action-btn" id="vDispEdit" type="button" style="width:auto;padding:8px 14px">この枠を編集</button></div></div>`;
+        viewerContent.querySelectorAll('[data-vdisp-idx]').forEach(r => r.addEventListener('click', () => {
+          const it = list[Number(r.dataset.vdispIdx)];
+          if (it && it.pkg) { closeViewer(); launchNativeOrUrl('', it.appName || 'APP', it.pkg); }
+        }));
+        viewerContent.querySelector('#vDispPerm')?.addEventListener('click', () => window.AndroidBridge?.openNotificationSettings?.());
+        viewerContent.querySelector('#vDispEdit')?.addEventListener('click', () => { closeViewer(); state.selectedLeafId = node.id; updateSelectionUi(); openModInspector(node.id); });
+      } else if (node.type === 'chronometer' || node.type === 'gauge' || node.type === 'tally' || node.type === 'epigraph' || node.type === 'timetable') {
+        document.getElementById('viewerKicker').textContent = MOD_NAMES[node.type] || node.type.toUpperCase();
+        document.getElementById('viewerHint').textContent = '↓フリックで戻る';
+        const box = document.createElement('div');
+        box.style.cssText = 'max-width:480px;margin:0 auto;display:flex;flex-direction:column;gap:14px;padding:10px 0';
+        if (node.type === 'gauge') {
+          const gw = document.createElement('div'); gw.className = 'gauge-wrap';
+          renderGaugeContentInto(gw);
+          box.appendChild(gw);
+        } else if (node.type === 'epigraph') {
+          const entries = parseEpigraphEntries(cfg.entries);
+          box.innerHTML = entries.map(e => `<div style="border-left:2.5px solid var(--ink);padding-left:10px"><div style="font-family:var(--font-jp);font-size:15px;font-weight:700;line-height:1.6">${escapeHtml(e.text)}</div>${e.src ? `<div class="epi-src">— ${escapeHtml(e.src)}</div>` : ''}</div>`).join('');
+        } else if (node.type === 'tally') {
+          const todayKey = getTodayDateKey();
+          const habits = Array.isArray(cfg.habits) ? cfg.habits : [];
+          box.innerHTML = habits.map((h, i) => `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px dashed var(--rule)"><span style="font-family:var(--font-jp);font-size:15px;font-weight:700">${escapeHtml(h.name)}</span><div style="display:flex;align-items:center;gap:8px"><button class="action-btn" data-vtally-dec="${i}" type="button" style="width:36px;padding:4px">−</button><span style="font-family:var(--font-mono);font-size:15px;font-weight:800;min-width:32px;text-align:center">${Number(h.log?.[todayKey]) || 0}</span><button class="action-btn primary" data-vtally-inc="${i}" type="button" style="width:36px;padding:4px">＋</button></div></div>`).join('');
+          box.querySelectorAll('[data-vtally-dec]').forEach(b => b.addEventListener('click', () => {
+            const h = habits[Number(b.dataset.vtallyDec)];
+            if (h) { if (!h.log) h.log = {}; h.log[todayKey] = Math.max(0, (Number(h.log[todayKey]) || 0) - 1); saveState(); renderBoard(false); closeViewer(); }
+          }));
+          box.querySelectorAll('[data-vtally-inc]').forEach(b => b.addEventListener('click', () => {
+            const h = habits[Number(b.dataset.vtallyInc)];
+            if (h) { if (!h.log) h.log = {}; h.log[todayKey] = (Number(h.log[todayKey]) || 0) + 1; saveState(); renderBoard(false); closeViewer(); }
+          }));
+        } else if (node.type === 'timetable') {
+          const manualEvs = parseManualTimetable(cfg.manualItems);
+          const syncEvs = (HAS_ANDROID_BRIDGE && androidUpcomingEvents.granted && Array.isArray(androidUpcomingEvents.events))
+            ? androidUpcomingEvents.events
+            : [];
+          const evs = [...manualEvs, ...syncEvs];
+          box.innerHTML = evs.length ? evs.map(ev => {
+            let tm = ev.timeLabel || '';
+            if (!tm && ev.startMs) {
+              const dt = new Date(ev.startMs);
+              tm = ev.allDay ? `${dt.getMonth()+1}/${dt.getDate()} 終日` : `${dt.getMonth()+1}/${dt.getDate()} ${String(dt.getHours()).padStart(2,'0')}:${String(dt.getMinutes()).padStart(2,'0')}`;
+            }
+            return `<div style="padding:8px 10px;border:1.25px solid var(--rule-strong);background:var(--paper-card)"><div class="tt-time">${escapeHtml(tm)}</div><div style="font-family:var(--font-jp);font-size:15px;font-weight:700;margin-top:2px">${escapeHtml(ev.title || '予定')}</div></div>`;
+          }).join('') : `<div class="disp-empty">直近の予定はありません</div>`;
+        } else {
+          box.innerHTML = `<div class="chrono-readout" style="font-size:44px">${escapeHtml(formatChronoDisplay(cfg))}</div><div style="text-align:center;font-family:var(--font-jp);font-size:12px;color:var(--ink-muted)">枠内の 15m / 25m / 50m / SW ボタンから直接操作できます</div>`;
+        }
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button'; editBtn.className = 'action-btn'; editBtn.style.cssText = 'width:auto;align-self:flex-start;padding:8px 14px'; editBtn.textContent = 'この枠を編集';
+        editBtn.addEventListener('click', () => { closeViewer(); state.selectedLeafId = node.id; updateSelectionUi(); openModInspector(node.id); });
+        box.appendChild(editBtn);
+        viewerContent.innerHTML = '';
+        viewerContent.appendChild(box);
       } else {
         document.getElementById('viewerKicker').textContent = cfg.kicker || 'BROADSHEET';
         document.getElementById('viewerHint').textContent = '↓フリックで戻る';
@@ -1395,17 +2415,25 @@
           const dispTitle = (cfg.headline || '').trim() || (isEmptyArt ? 'SILENT PRESS' : '');
           const dispSub = (cfg.headlineJp || '').trim() || (isEmptyArt ? '未記入の記事枠' : '');
           const dispBody = (cfg.body || '').trim() || (isEmptyArt ? 'この記事枠にはまだ本文やRSSが設定されていません。下の「この枠を編集」から見出し・本文を記入するか、「枠UI → RSS自動見出し」でニュースを購読できます。' : '');
+          const curItemV = rssItems ? rssItems[idx] : null;
+          const curImgV = (curItemV && curItemV.imageUrl) || cfg.imageUrl || '';
+          const curAgeV = (typeof formatRssAge === 'function') ? formatRssAge((curItemV && curItemV.pubDateMs) || cfg.pubDateMs || 0) : '';
+          const isLatinV = (typeof isLatinDominantText === 'function') && isLatinDominantText(`${dispTitle} ${dispBody}`);
+          const translateUrl = curLink ? `https://translate.google.com/translate?sl=auto&tl=ja&u=${encodeURIComponent(curLink)}` : '';
           viewerContent.innerHTML = `
-            <h1 style="font-family:var(--font-wood);font-size:26px;line-height:1.15;margin:0 0 6px">${escapeHtml(dispTitle)}</h1>
-            ${dispSub ? `<h2 style="font-family:var(--font-jp);font-size:18px;margin:0 0 12px;border-bottom:2px double var(--rule-strong);padding-bottom:8px">${escapeHtml(dispSub)}</h2>` : ''}
-            <div style="font-family:var(--font-jp);font-size:14.5px;line-height:1.85;column-count:${window.innerWidth > 640 ? 2 : 1};column-gap:20px;column-rule:1px solid var(--rule)">${escapeHtml(dispBody)}</div>
+            <h1 ${isLatinV ? 'lang="en"' : ''} style="font-family:${isLatinV ? 'var(--font-cond)' : 'var(--font-wood)'};font-size:${isLatinV ? '24px' : '26px'};line-height:1.18;margin:0 0 6px">${escapeHtml(dispTitle)}</h1>
+            ${(dispSub || curAgeV) ? `<h2 style="font-family:var(--font-jp);font-size:15px;margin:0 0 12px;border-bottom:2px double var(--rule-strong);padding-bottom:8px;display:flex;justify-content:space-between;align-items:baseline;gap:8px"><span>${escapeHtml(dispSub)}</span>${curAgeV ? `<span style="font-family:var(--font-cond);font-size:11px;color:var(--ink-muted)">${escapeHtml(curAgeV)}</span>` : ''}</h2>` : ''}
+            ${curImgV ? `<div style="margin:0 0 12px;border:1.5px solid var(--rule-strong);background:var(--paper-card);overflow:hidden;max-height:220px"><img src="${escapeHtml(curImgV)}" referrerpolicy="no-referrer" style="width:100%;max-height:220px;object-fit:cover;display:block;filter:grayscale(1) contrast(1.2)" onerror="this.parentElement.style.display='none'" /></div>` : ''}
+            <div ${isLatinV ? 'lang="en"' : ''} style="font-family:${isLatinV ? "Georgia, 'Times New Roman', serif" : 'var(--font-jp)'};font-size:${isLatinV ? '15px' : '14.5px'};line-height:${isLatinV ? '1.65' : '1.85'};text-align:${isLatinV ? 'left' : 'justify'};hyphens:${isLatinV ? 'auto' : 'none'};column-count:${window.innerWidth > 640 ? 2 : 1};column-gap:20px;column-rule:1px solid var(--rule)">${escapeHtml(dispBody)}</div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--rule)">
               ${curLink ? `<button class="action-btn primary" id="vArtOpenUrl" type="button" style="width:auto;padding:8px 16px">元記事を読む ↗</button>` : ''}
+              ${(curLink && isLatinV) ? `<button class="action-btn" id="vArtTranslateUrl" type="button" style="width:auto;padding:8px 14px">日本語訳で開く ↗</button>` : ''}
               ${rssItems ? `<button class="action-btn" id="vRssPrev" type="button" style="width:auto;padding:8px 12px">‹ 前報</button><button class="action-btn" id="vRssNext" type="button" style="width:auto;padding:8px 12px">次報 (${idx + 1}/${rssItems.length}) ›</button>` : ''}
               ${cfg.rssUrl ? `<button class="action-btn" id="vArtRefresh" type="button" style="width:auto;padding:8px 12px">↻ この枠を更新</button>` : ''}
               <button class="action-btn" id="vArtEdit" type="button" style="width:auto;padding:8px 12px">この枠を編集</button>
             </div>`;
           viewerContent.querySelector('#vArtOpenUrl')?.addEventListener('click', () => launchNativeOrUrl(curLink, dispTitle, ''));
+          viewerContent.querySelector('#vArtTranslateUrl')?.addEventListener('click', () => launchNativeOrUrl(translateUrl, dispTitle, ''));
           viewerContent.querySelector('#vArtRefresh')?.addEventListener('click', async () => {
             const ok = await syncRssFeed(false, node);
             if (ok) renderArtView();
@@ -1419,7 +2447,7 @@
           if (rssItems) {
             const step = (d) => {
               const ni = (idx + d + rssItems.length) % rssItems.length;
-              cfg.rssIdx = ni; cfg.headline = rssItems[ni].title; cfg.body = rssItems[ni].desc || cfg.body; cfg.link = rssItems[ni].link || '';
+              cfg.rssIdx = ni; cfg.headline = rssItems[ni].title; cfg.body = rssItems[ni].desc || cfg.body; cfg.link = rssItems[ni].link || ''; cfg.imageUrl = rssItems[ni].imageUrl || ''; cfg.siteIconUrl = rssItems[ni].siteIconUrl || cfg.siteIconUrl || ''; cfg.pubDateMs = rssItems[ni].pubDateMs || 0;
               saveState(); renderBoard(false); renderArtView(); playSfx('tap');
             };
             viewerContent.querySelector('#vRssPrev')?.addEventListener('click', () => step(-1));
@@ -1430,17 +2458,20 @@
       }
       viewer.classList.add('is-open');
       viewer.classList.remove('is-clean');
+      syncBoardMediaPlayback();
     });
   }
 
   viewerContent.addEventListener('click', () => { if (viewer.classList.contains('is-photo-mode')) viewer.classList.toggle('is-clean'); });
   function closeViewer() {
     if (!viewer.classList.contains('is-open') || viewer.classList.contains('is-closing')) return;
+    viewerContent.querySelectorAll('video').forEach(v => { try { v.pause(); } catch (_) {} });
     if (state.mech === 'instant') {
       playSfx('tap');
       viewer.classList.remove('is-open', 'is-clean', 'is-closing');
       const flt = document.getElementById('photoFltBar');
       if (flt) flt.remove();
+      syncBoardMediaPlayback();
       return;
     }
     playSfx('q-crack');
@@ -1449,6 +2480,7 @@
       viewer.classList.remove('is-open', 'is-clean', 'is-closing');
       const flt = document.getElementById('photoFltBar');
       if (flt) flt.remove();
+      syncBoardMediaPlayback();
     }, 175);
   }
 
@@ -1456,7 +2488,7 @@
   // LIVE BLOCK INSPECTOR
   // =========================================================
   let editingNode = null;
-  const MOD_NAMES = { shelf: '罫線シェルフ', article: '一面記事', clock: '天文時計', weather: '気象・気圧', photo: '写真版', portal: '階層入口（子面）', memo: '三行電報', almanac: '暦・予定', phonograph: '蓄音機' };
+  const MOD_NAMES = { shelf: '罫線シェルフ', article: '一面記事', clock: '天文時計', weather: '気象・気圧', photo: '写真版', portal: '階層入口（子面）', memo: '三行電報', almanac: '暦・予定', phonograph: '蓄音機', dispatch: '電信抄録（通知）', chronometer: '航海計（タイマー）', gauge: '検針盤（計器）', tally: '日課の刻み目', epigraph: '寸言・抜粋欄', timetable: '鉄道時刻表（予定）' };
   const RULE_NAMES = { none: 'なし', horiz: '横罫線', vert: '縦罫線', grid: '方眼罫' };
 
   function openModInspector(leafId) {
@@ -1468,6 +2500,7 @@
   }
   let _refreshTimer = null;
   function applyAndRefresh(debounced = false) {
+    folioCacheRev++;
     saveState();
     if (!debounced) { renderBoard(false); return; }
     if (_refreshTimer) clearTimeout(_refreshTimer);
@@ -1482,16 +2515,23 @@
 
   function syncCropPreviewUi() {
     const img = document.getElementById('cropPreviewImg');
+    const vid = document.getElementById('cropPreviewVideo');
     const zVal = document.getElementById('cropZoomVal');
     const zRng = document.getElementById('cropZoomRange');
-    applyPhotoCropStyle(img, _cropState);
+    if (vid && vid.style.display !== 'none') applyPhotoCropStyle(vid, _cropState);
+    else applyPhotoCropStyle(img, _cropState);
     if (zVal) zVal.textContent = `${_cropState.zoom.toFixed(2)}x`;
     if (zRng) zRng.value = String(Math.round(_cropState.zoom * 100));
   }
 
   function closeCropModal(result) {
     const sheet = document.getElementById('cropSheet');
+    const vid = document.getElementById('cropPreviewVideo');
+    if (vid) { try { vid.pause(); } catch (_) {} vid.remove(); }
+    const img = document.getElementById('cropPreviewImg');
+    if (img) img.style.display = '';
     if (sheet) { sheet.classList.remove('is-open'); sheet.setAttribute('aria-hidden', 'true'); }
+    syncBoardMediaPlayback();
     const res = _cropResolve;
     _cropResolve = null;
     if (res) res(result);
@@ -1505,6 +2545,9 @@
       const titleEl = document.getElementById('cropTitle');
       if (!sheet || !stage || !img) { resolve(initialCrop || { x: 50, y: 50, zoom: 1 }); return; }
       _cropResolve = resolve;
+      const oldVid = document.getElementById('cropPreviewVideo');
+      if (oldVid) oldVid.remove();
+      img.style.display = '';
       const ar = Math.max(0.42, Math.min(2.4, Number(aspectRatio) || 1));
       const maxW = Math.min(300, Math.floor(window.innerWidth - 76));
       const maxH = 260;
@@ -1519,10 +2562,27 @@
         aspect: ar
       };
       if (titleEl) titleEl.textContent = titleText;
-      PhotoVault.resolve(imgRef, img, '');
+      PhotoVault.resolveMedia(imgRef, '', (meta) => {
+        if (meta && meta.isVideo && meta.url) {
+          img.style.display = 'none';
+          const v = document.createElement('video');
+          v.id = 'cropPreviewVideo';
+          v.className = img.className || 'crop-preview-img';
+          v.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;';
+          v.src = meta.url;
+          v.autoplay = true; v.loop = true; v.muted = true; v.playsInline = true;
+          stage.insertBefore(v, img);
+          v.play().catch(() => {});
+          syncCropPreviewUi();
+        } else if (meta && meta.url) {
+          img.src = meta.url;
+          syncCropPreviewUi();
+        }
+      });
       syncCropPreviewUi();
       sheet.classList.add('is-open');
       sheet.setAttribute('aria-hidden', 'false');
+      syncBoardMediaPlayback();
     });
   }
 
@@ -1536,7 +2596,7 @@
     if (btnCancel) btnCancel.addEventListener('click', () => closeCropModal(null));
     if (sheet) sheet.addEventListener('click', (e) => { if (e.target === sheet) closeCropModal(null); });
     if (btnReset) btnReset.addEventListener('click', () => { _cropState.x = 50; _cropState.y = 50; _cropState.zoom = 1; syncCropPreviewUi(); playSfx('tap'); });
-    if (btnApply) btnApply.addEventListener('click', () => { playSfx('snap'); closeCropModal({ x: Number(_cropState.x.toFixed(1)), y: Number(_cropState.y.toFixed(1)), zoom: Number(_cropState.zoom.toFixed(2)) }); });
+    if (btnApply) btnApply.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); playSfx('snap'); closeCropModal({ x: Number(_cropState.x.toFixed(1)), y: Number(_cropState.y.toFixed(1)), zoom: Number(_cropState.zoom.toFixed(2)) }); });
     if (zRng) zRng.addEventListener('input', (e) => { _cropState.zoom = Math.max(1, Math.min(4, Number(e.target.value) / 100)); syncCropPreviewUi(); });
     if (stage) {
       let drag = null;
@@ -1582,7 +2642,7 @@
     if (!editingNode) return;
     const type = editingNode.type;
     document.getElementById('modTypeLabel').textContent = MOD_NAMES[type] || type;
-    document.querySelectorAll('#segModType1 .seg-btn, #segModType2 .seg-btn, #segModType3 .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.type === type));
+    document.querySelectorAll('#segModType1 .seg-btn, #segModType2 .seg-btn, #segModType3 .seg-btn, #segModType4 .seg-btn, #segModType5 .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.type === type));
     const r = editingNode.rules || 'none';
     document.getElementById('modRuleVal').textContent = RULE_NAMES[r] || r;
     document.querySelectorAll('#segLeafRules .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.rule === r));
@@ -1596,6 +2656,17 @@
     if (type === 'shelf') {
       if (!Array.isArray(cfg.items)) cfg.items = APP_CATALOG.slice(0, 6).map(a => ({ ...a, imgSrc: '' }));
       box.innerHTML = `
+        <div class="ctrl-label-row"><span class="ctrl-label">この棚の表現スタイル</span><span class="ctrl-val">${(cfg.shelfStyle || 'inherit').toUpperCase()}</span></div>
+        <div class="seg-row" id="mfShelfStyle1">
+          <button class="seg-btn ${(!cfg.shelfStyle || cfg.shelfStyle === 'inherit') ? 'is-active' : ''}" data-v="inherit" type="button">全体既定</button>
+          <button class="seg-btn ${cfg.shelfStyle === 'medallion' ? 'is-active' : ''}" data-v="medallion" type="button">印章</button>
+          <button class="seg-btn ${cfg.shelfStyle === 'hatching' ? 'is-active' : ''}" data-v="hatching" type="button">45°斜線</button>
+        </div>
+        <div class="seg-row" id="mfShelfStyle2" style="border-top:none">
+          <button class="seg-btn ${cfg.shelfStyle === 'dropcap' ? 'is-active' : ''}" data-v="dropcap" type="button">装飾活字</button>
+          <button class="seg-btn ${cfg.shelfStyle === 'classifieds' ? 'is-active' : ''}" data-v="classifieds" type="button">案内広告</button>
+          <button class="seg-btn ${cfg.shelfStyle === 'classic' ? 'is-active' : ''}" data-v="classic" type="button">標準四角</button>
+        </div>
         <div class="ctrl-label-row"><span class="ctrl-label">横揃え</span><span class="ctrl-val">${(cfg.hAlign || 'right').toUpperCase()}</span></div>
         <div class="seg-row" id="mfHAlign">
           <button class="seg-btn ${(cfg.hAlign || 'right') === 'left' ? 'is-active' : ''}" data-v="left" type="button">左揃え</button>
@@ -1641,10 +2712,13 @@
         <label class="ctrl-label">画像を四角タイルとして追加（切り抜き調整可）</label>
         <input class="field-input" id="mfShelfImg" type="file" accept="image/*" multiple>
       `;
+      box.querySelectorAll('#mfShelfStyle1 .seg-btn, #mfShelfStyle2 .seg-btn').forEach(b => b.addEventListener('click', () => { cfg.shelfStyle = b.dataset.v; applyAndRefresh(); syncModInspector(); playSfx('snap'); }));
       box.querySelectorAll('#mfHAlign .seg-btn').forEach(b => b.addEventListener('click', () => { cfg.hAlign = b.dataset.v; applyAndRefresh(); syncModInspector(); playSfx('snap'); }));
       box.querySelectorAll('#mfVAlign .seg-btn').forEach(b => b.addEventListener('click', () => { cfg.vAlign = b.dataset.v; applyAndRefresh(); syncModInspector(); playSfx('snap'); }));
       box.querySelectorAll('#mfColDensity .seg-btn').forEach(b => b.addEventListener('click', () => { cfg.colDensity = b.dataset.v; applyAndRefresh(); syncModInspector(); playSfx('snap'); }));
-      box.querySelector('#mfSqSize').addEventListener('input', (e) => { cfg.sqSize = Number(e.target.value); box.querySelector('#mfSqVal').textContent = `${cfg.sqSize}px`; applyAndRefresh(true); });
+      const sqRng = box.querySelector('#mfSqSize');
+      sqRng.addEventListener('input', (e) => { cfg.sqSize = Number(e.target.value); box.querySelector('#mfSqVal').textContent = `${cfg.sqSize}px`; applyAndRefresh(true); });
+      bindSliderPeek(sqRng);
       const placedList = box.querySelector('#mfPlacedList');
       const clearAllBtn = box.querySelector('#mfClearAll');
       const grid = box.querySelector('#mfAppGrid');
@@ -1928,7 +3002,7 @@
         }
         return 1.33;
       };
-      box.innerHTML = `<label class="ctrl-label">写真を選択（原寸保存＋切り抜き指定）</label><input class="field-input" id="mfPhotoIn" type="file" accept="image/*">${cfg.src ? `<button class="action-btn" id="mfPhotoRecrop" type="button" style="width:100%;margin-top:2px">✂ 切り抜き範囲・位置を調整</button>` : ''}<label class="ctrl-label">フィルター</label><div class="seg-row" id="mfPFlt"><button class="seg-btn ${cfg.filter === 'original' ? 'is-active' : ''}" data-v="original" type="button">原色</button><button class="seg-btn ${(cfg.filter || 'halftone') === 'halftone' ? 'is-active' : ''}" data-v="halftone" type="button">網点</button><button class="seg-btn ${cfg.filter === 'etching' ? 'is-active' : ''}" data-v="etching" type="button">銅版</button></div>`;
+      box.innerHTML = `<label class="ctrl-label">写真・GIF・ループ動画（MP4/WebM）を選択（原寸保存＋切り抜き）</label><input class="field-input" id="mfPhotoIn" type="file" accept="image/*,video/mp4,video/webm">${cfg.src ? `<button class="action-btn" id="mfPhotoRecrop" type="button" style="width:100%;margin-top:2px">✂ 切り抜き範囲・位置を調整</button>` : ''}<label class="ctrl-label">フィルター</label><div class="seg-row" id="mfPFlt"><button class="seg-btn ${cfg.filter === 'original' ? 'is-active' : ''}" data-v="original" type="button">原色</button><button class="seg-btn ${(cfg.filter || 'halftone') === 'halftone' ? 'is-active' : ''}" data-v="halftone" type="button">網点</button><button class="seg-btn ${cfg.filter === 'etching' ? 'is-active' : ''}" data-v="etching" type="button">銅版</button></div>`;
       box.querySelector('#mfPhotoIn').addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
         e.target.value = '';
@@ -1937,8 +3011,9 @@
         if (!ref) { showToast('写真の読み込みに失敗しました'); return; }
         const cropRes = await openPhotoCropper(ref, getPlateAspect(), { x: 50, y: 50, zoom: 1 }, '写真版の切り抜き・位置調整');
         if (cropRes === null) return;
-        cfg.src = ref;
-        cfg.crop = cropRes;
+        const liveCfg = (editingNode && editingNode.config) ? editingNode.config : cfg;
+        liveCfg.src = ref;
+        liveCfg.crop = cropRes;
         applyAndRefresh();
         syncModInspector();
         const mb = (f.size / (1024 * 1024)).toFixed(1);
@@ -1949,7 +3024,8 @@
         recropBtn.addEventListener('click', async () => {
           const cropRes = await openPhotoCropper(cfg.src, getPlateAspect(), cfg.crop || { x: 50, y: 50, zoom: 1 }, '写真版の切り抜き・位置調整');
           if (cropRes) {
-            cfg.crop = cropRes;
+            const liveCfg = (editingNode && editingNode.config) ? editingNode.config : cfg;
+            liveCfg.crop = cropRes;
             applyAndRefresh();
             showToast('写真の切り抜き範囲を更新しました');
           }
@@ -2005,6 +3081,84 @@
       box.querySelector('#mfAlmEv').addEventListener('input', (e) => { cfg.manualEvent = e.target.value; applyAndRefresh(true); });
       return;
     }
+    if (type === 'dispatch') {
+      box.innerHTML = `
+        <label class="ctrl-label">見出し</label>
+        <input class="field-input" id="mfDispTitle" value="${escapeAttr(cfg.title || 'DISPATCH · 電信抄録')}">
+        <div class="ctrl-label-row" style="margin-top:4px"><span class="ctrl-label">配達モード（POSTAL DISPATCH）</span><span class="ctrl-val">${cfg.postalMode ? 'まとめ配達' : '即時表示'}</span></div>
+        <div class="seg-row" id="mfDispPostal">
+          <button class="seg-btn ${!cfg.postalMode ? 'is-active' : ''}" data-v="0" type="button">即時表示</button>
+          <button class="seg-btn ${cfg.postalMode ? 'is-active' : ''}" data-v="1" type="button">朝刊・夕刊まとめ配達</button>
+        </div>
+        <label class="ctrl-label">まとめ配達時刻（カンマ区切り・時）</label>
+        <input class="field-input" id="mfDispHours" placeholder="12,18,22" value="${escapeAttr(cfg.postalHours || '12,18,22')}">
+        <label class="ctrl-label">即時通過させる緊急アプリ名（カンマ区切り）</label>
+        <input class="field-input" id="mfDispUrgent" placeholder="例: 電話, LINE, メッセージ" value="${escapeAttr(cfg.urgentFilter || '')}">
+        <label class="ctrl-label">表示許可アプリ絞り込み（空欄で全アプリ）</label>
+        <input class="field-input" id="mfDispAllow" placeholder="例: LINE, Gmail, Calendar" value="${escapeAttr(cfg.allowFilter || '')}">
+        ${HAS_ANDROID_BRIDGE ? `<button class="action-btn primary" id="mfDispPerm" type="button" style="margin-top:4px">通知アクセスを許可</button>` : ''}
+      `;
+      box.querySelector('#mfDispTitle').addEventListener('input', (e) => { cfg.title = e.target.value; applyAndRefresh(true); });
+      box.querySelectorAll('#mfDispPostal .seg-btn').forEach(b => b.addEventListener('click', () => { cfg.postalMode = b.dataset.v === '1'; applyAndRefresh(); syncModInspector(); playSfx('snap'); }));
+      box.querySelector('#mfDispHours').addEventListener('input', (e) => { cfg.postalHours = e.target.value; applyAndRefresh(true); });
+      box.querySelector('#mfDispUrgent').addEventListener('input', (e) => { cfg.urgentFilter = e.target.value; applyAndRefresh(true); });
+      box.querySelector('#mfDispAllow').addEventListener('input', (e) => { cfg.allowFilter = e.target.value; applyAndRefresh(true); });
+      box.querySelector('#mfDispPerm')?.addEventListener('click', () => window.AndroidBridge?.openNotificationSettings?.());
+      return;
+    }
+    if (type === 'chronometer') {
+      box.innerHTML = `<div class="ctrl-label">枠内の 15m / 25m / 50m / SW ボタンで即時計測。数字タップで一時停止・再開できます。</div><button class="action-btn" id="mfChronoReset" type="button">タイマーをリセット</button>`;
+      box.querySelector('#mfChronoReset').addEventListener('click', () => { cfg.running = false; cfg.endAt = 0; cfg.remainMs = 25 * 60 * 1000; cfg.durationMs = 25 * 60 * 1000; cfg.swElapsed = 0; cfg.swStartAt = 0; applyAndRefresh(); playSfx('tap'); });
+      return;
+    }
+    if (type === 'gauge') {
+      box.innerHTML = `<div class="ctrl-label">バッテリー残量・充電状態・通信種別・空き容量を19世紀アナログ計器として自動表示します。</div>`;
+      return;
+    }
+    if (type === 'tally') {
+      const names = (Array.isArray(cfg.habits) ? cfg.habits : []).map(h => h.name).join('\n');
+      box.innerHTML = `
+        <label class="ctrl-label">見出し</label>
+        <input class="field-input" id="mfTallyTitle" value="${escapeAttr(cfg.title || 'TALLY · 日課')}">
+        <label class="ctrl-label">日課項目（1行1項目・3〜5件推奨）</label>
+        <textarea class="field-input" id="mfTallyItems" rows="4" style="resize:vertical">${escapeHtml(names || '読書\n散歩\n単語\n水分')}</textarea>
+      `;
+      box.querySelector('#mfTallyTitle').addEventListener('input', (e) => { cfg.title = e.target.value; applyAndRefresh(true); });
+      box.querySelector('#mfTallyItems').addEventListener('change', (e) => {
+        const lines = e.target.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean).slice(0, 6);
+        const oldMap = new Map((cfg.habits || []).map(h => [h.name, h]));
+        cfg.habits = lines.map(nm => oldMap.get(nm) || { id: nextId(), name: nm, log: {} });
+        applyAndRefresh();
+      });
+      return;
+    }
+    if (type === 'epigraph') {
+      box.innerHTML = `
+        <label class="ctrl-label">見出し</label>
+        <input class="field-input" id="mfEpiTitle" value="${escapeAttr(cfg.title || 'EPIGRAPH · 寸言')}">
+        <label class="ctrl-label">登録リスト（1行1件・「本文 | 出典」形式可）</label>
+        <textarea class="field-input" id="mfEpiEntries" rows="5" style="resize:vertical">${escapeHtml(cfg.entries || '')}</textarea>
+      `;
+      box.querySelector('#mfEpiTitle').addEventListener('input', (e) => { cfg.title = e.target.value; applyAndRefresh(true); });
+      box.querySelector('#mfEpiEntries').addEventListener('input', (e) => { cfg.entries = e.target.value; applyAndRefresh(true); });
+      return;
+    }
+    if (type === 'timetable') {
+      box.innerHTML = `
+        ${HAS_ANDROID_BRIDGE ? `<button class="action-btn primary" id="mfTtPerm" type="button" style="width:100%;margin-bottom:6px">Googleカレンダー連携を許可（直近5件）</button>` : ''}
+        <label class="ctrl-label">手動時刻表（未連携時・1行「09:30 会議」形式）</label>
+        <textarea class="field-input" id="mfTtManual" rows="4" style="resize:vertical" placeholder="09:00 朝の読書&#10;13:30 演習&#10;18:00 散歩">${escapeHtml(cfg.manualItems || '')}</textarea>
+      `;
+      box.querySelector('#mfTtPerm')?.addEventListener('click', () => window.AndroidBridge?.requestCalendarPermission?.());
+      box.querySelector('#mfTtManual').addEventListener('input', (e) => { cfg.manualItems = e.target.value; applyAndRefresh(true); });
+      return;
+    }
+    if (type === 'dispatch') return { title: 'DISPATCH · 電信抄録', postalMode: false, postalHours: '12,18,22', urgentFilter: '電話,LINE,メッセージ', allowFilter: '', lastDeliveredAt: 0 };
+    if (type === 'chronometer') return { mode: 'timer', running: false, durationMs: 25 * 60 * 1000, remainMs: 25 * 60 * 1000, endAt: 0, swStartAt: 0, swElapsed: 0 };
+    if (type === 'gauge') return {};
+    if (type === 'tally') return { title: 'TALLY · 日課', habits: [{ id: nextId(), name: '読書', log: {} }, { id: nextId(), name: '散歩', log: {} }, { id: nextId(), name: '単語', log: {} }, { id: nextId(), name: '水分', log: {} }] };
+    if (type === 'epigraph') return { title: 'EPIGRAPH · 寸言', offset: 0, entries: '簡潔は知恵の魂である | Shakespeare\n千里の道も一歩から | 老子\nStillness is where clarity begins | Meridian' };
+    if (type === 'timetable') return { manualItems: '09:00 朝刊・読書\n13:00 集中作業\n18:00 散歩・振り返り' };
     if (type === 'portal') {
       if (!cfg.targetId) cfg.targetId = 'sub_' + nextId();
       box.innerHTML = `<label class="ctrl-label">子階層の名称</label><input class="field-input" id="mfPortTitle" value="${escapeAttr(cfg.title || '書庫面')}"><label class="ctrl-label">副題（英語等）</label><input class="field-input" id="mfPortSub" value="${escapeAttr(cfg.subtitle || 'NESTED FOLIO ↗')}">`;
@@ -2013,89 +3167,271 @@
     }
   }
 
-  document.querySelectorAll('#segModType1 .seg-btn, #segModType2 .seg-btn, #segModType3 .seg-btn').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('#segModType1 .seg-btn, #segModType2 .seg-btn, #segModType3 .seg-btn, #segModType4 .seg-btn, #segModType5 .seg-btn').forEach(b => b.addEventListener('click', () => {
     if (!editingNode) return;
     editingNode.type = b.dataset.type;
     if (editingNode.type === 'shelf' && !Array.isArray(editingNode.config?.items)) {
       editingNode.rules = 'horiz';
       editingNode.config = { kicker: 'RULED SHELF', hAlign: 'right', vAlign: 'bottom', sqSize: 44, items: APP_CATALOG.slice(0, 6).map(a => ({ ...a, imgSrc: '' })) };
+    } else if (['article', 'chronometer', 'tally', 'timetable', 'dispatch', 'gauge', 'epigraph'].includes(editingNode.type)) {
+      editingNode.rules = 'none';
     }
     applyAndRefresh(); syncModInspector(); playSfx('snap');
   }));
   document.querySelectorAll('#segLeafRules .seg-btn').forEach(b => b.addEventListener('click', () => { if (!editingNode) return; editingNode.rules = b.dataset.rule; applyAndRefresh(); syncModInspector(); playSfx('tap'); }));
-  document.getElementById('rngLeafAlpha').addEventListener('input', (e) => { if (!editingNode) return; const p = Number(e.target.value); editingNode.alpha = p / 100; document.getElementById('modAlphaVal').textContent = `${p}%`; applyAndRefresh(); });
+  const _rngLeafAlpha = document.getElementById('rngLeafAlpha');
+  _rngLeafAlpha.addEventListener('input', (e) => { if (!editingNode) return; const p = Number(e.target.value); editingNode.alpha = p / 100; document.getElementById('modAlphaVal').textContent = `${p}%`; applyAndRefresh(true); });
+  bindSliderPeek(_rngLeafAlpha);
 
   // =========================================================
   // 4-DIRECTION FLICKS + DISMISSIBLE TOAST + TUNER WIRING
   // =========================================================
-  // v31: Anywhere 1:1 Finger-Tracked Tactile Page Flick Engine
+  // v43: Native-Feel 1:1 Live Neighbor Page Swipe Engine (Pure 2D GPU translate3d + Zero-Rebuild Cache)
   let suppressBoardClickUntil = 0;
   let bGesture = null;
+  let mGesture = null;
+  let isSwipeSettling = false;
+  let swipeSettleTimer = null;
+  let dragRafId = 0;
+  let pendingDragDx = 0;
+  let activeSwipeNeighbor = null; // { dir: 1|-1, depth, stack, isNewExtra, entry }
+
+  function getSwipeTarget(dir) {
+    if (dir > 0) {
+      const list = getActiveRootFolios();
+      const curIdx = list.indexOf(state.depth);
+      if (curIdx >= 0 && curIdx < list.length - 1) {
+        return { dir: 1, depth: list[curIdx + 1], stack: [], isNewExtra: false };
+      }
+      const nextNum = (list.length ? list[list.length - 1] : 0) + 1;
+      return { dir: 1, depth: nextNum, stack: [], isNewExtra: true };
+    }
+    if (dir < 0) {
+      if (state.boardStack.length > 0) {
+        return { dir: -1, depth: state.depth, stack: state.boardStack.slice(0, -1), isNewExtra: false };
+      }
+      const list = getActiveRootFolios();
+      const curIdx = list.indexOf(state.depth);
+      if (curIdx > 0) {
+        return { dir: -1, depth: list[curIdx - 1], stack: [], isNewExtra: false };
+      }
+      return null;
+    }
+    return null;
+  }
+
+  function clearSwipeNeighbor() {
+    if (boardNeighborEl) {
+      boardNeighborEl.classList.remove('is-visible', 'is-scrubbing');
+      boardNeighborEl.style.transition = 'none';
+      boardNeighborEl.style.transform = '';
+      boardNeighborEl.innerHTML = '';
+    }
+    activeSwipeNeighbor = null;
+  }
+
+  function ensureSwipeNeighbor(dir) {
+    if (!boardNeighborEl) return null;
+    if (activeSwipeNeighbor && activeSwipeNeighbor.dir === dir) return activeSwipeNeighbor;
+    clearSwipeNeighbor();
+    const target = getSwipeTarget(dir);
+    if (!target) return null;
+    const rect = boardWrap.getBoundingClientRect();
+    const W = Math.max(240, rect.width), H = Math.max(240, rect.height);
+    const entry = getOrBuildFolioEntry(target.depth, target.stack, W, H, false);
+    syncEntryBadgesIfNeeded(entry);
+    if (!entry.weathersDrawn && entry.weathers.length) {
+      entry.weathers.forEach(item => drawWeatherCurve(item.canvas, item.seed, null, item.hpa));
+      entry.weathersDrawn = true;
+    }
+    boardNeighborEl.innerHTML = '';
+    boardNeighborEl.appendChild(entry.el);
+    restorePageScroll(entry.el);
+    boardNeighborEl.classList.add('is-visible', 'is-scrubbing');
+    hydrateLazyIconsInContainer(entry.el);
+    activeSwipeNeighbor = { ...target, entry };
+    return activeSwipeNeighbor;
+  }
 
   const canSwipeTarget = (target) => {
-    if (state.isEditMode || state.isAnimating) return false;
+    if (state.isEditMode || state.isAnimating || isSwipeSettling) return false;
     if (viewer && viewer.classList.contains('is-open')) return false;
-    if (document.querySelector('.sheet-backdrop.is-open')) return false;
+    if (document.querySelector('.sheet-backdrop.is-open, .concordance-overlay.is-open')) return false;
     if (target && target.closest && target.closest('.bsp-rule, input, textarea, select')) return false;
     return true;
   };
 
-  const applyBoardDragVisual = (dx) => {
+  const renderBoardDragFrame = () => {
+    dragRafId = 0;
+    const dx = pendingDragDx;
     const bw = Math.max(240, boardWrap.clientWidth || window.innerWidth);
-    const atLeftWall = (dx > 0 && state.depth === 0 && state.boardStack.length === 0);
-    const moveX = atLeftWall ? (dx * 0.24) : (dx * 0.88);
-    const prog = Math.min(1, Math.abs(moveX) / bw);
-    const tilt = Math.max(-7, Math.min(7, (moveX / bw) * -9));
+    const dir = dx < 0 ? 1 : (dx > 0 ? -1 : 0);
+    const neighbor = dir !== 0 ? ensureSwipeNeighbor(dir) : null;
+    const atWall = (dir !== 0 && !neighbor);
+    const moveX = atWall ? (dx * 0.24) : Math.max(-bw, Math.min(bw, dx));
     boardEl.classList.add('is-scrubbing');
-    boardEl.style.transform = `perspective(1100px) translate3d(${moveX.toFixed(1)}px, 0, 0) scale(${(1 - prog * 0.028).toFixed(4)}) rotateY(${tilt.toFixed(2)}deg)`;
-    boardEl.style.opacity = String(Math.max(0.82, 1 - prog * 0.16).toFixed(3));
+    boardEl.style.transform = `translate3d(${moveX.toFixed(1)}px, 0, 0)`;
+    if (neighbor && boardNeighborEl) {
+      const offset = dir > 0 ? (moveX + bw) : (moveX - bw);
+      boardNeighborEl.classList.add('is-scrubbing');
+      boardNeighborEl.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
+    }
+  };
+
+  const applyBoardDragVisual = (dx) => {
+    pendingDragDx = dx;
+    if (!dragRafId) dragRafId = requestAnimationFrame(renderBoardDragFrame);
+  };
+
+  let pendingSwipeFinalize = null;
+  const finalizePendingSwipeSettle = () => {
+    if (swipeSettleTimer) { clearTimeout(swipeSettleTimer); swipeSettleTimer = null; }
+    if (typeof pendingSwipeFinalize === 'function') {
+      const fn = pendingSwipeFinalize;
+      pendingSwipeFinalize = null;
+      fn();
+    }
+  };
+
+  const commitSwipeNeighbor = (neighbor) => {
+    if (!neighbor) return;
+    if (neighbor.isNewExtra) {
+      state.deletedFolios = (state.deletedFolios || []).filter(n => n !== neighbor.depth);
+      if (!state.extraFolios.includes(neighbor.depth)) state.extraFolios.push(neighbor.depth);
+    }
+    state.depth = neighbor.depth;
+    state.boardStack = neighbor.stack.slice();
+    state.selectedLeafId = null;
+
+    const committedEntry = neighbor.entry;
+    boardEl.classList.remove('is-scrubbing', 'is-settling');
+    if (boardNeighborEl) boardNeighborEl.classList.remove('is-scrubbing', 'is-settling');
+    boardEl.style.transition = 'none';
+    boardEl.style.transform = 'none';
+    boardEl.style.opacity = '1';
+    void boardEl.offsetWidth;
+    activateFolioEntry(committedEntry, true);
+    clearSwipeNeighbor();
+    isSwipeSettling = false;
+    pendingSwipeFinalize = null;
+    requestAnimationFrame(() => { boardEl.style.transition = ''; });
+    scheduleSaveState(250);
   };
 
   const resetBoardDragVisual = (animated = true) => {
+    if (dragRafId) { cancelAnimationFrame(dragRafId); dragRafId = 0; }
+    if (swipeSettleTimer) { clearTimeout(swipeSettleTimer); swipeSettleTimer = null; }
+    pendingSwipeFinalize = null;
+    const bw = Math.max(240, boardWrap.clientWidth || window.innerWidth);
     boardEl.classList.remove('is-scrubbing');
-    if (animated) {
-      boardEl.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease';
-      boardEl.style.transform = 'none';
-      boardEl.style.opacity = '';
-      setTimeout(() => { if (!bGesture) boardEl.style.transition = ''; }, 230);
+    if (boardNeighborEl) boardNeighborEl.classList.remove('is-scrubbing');
+
+    const doInstantReset = !animated || state.mech === 'instant';
+    if (!doInstantReset) {
+      isSwipeSettling = true;
+      const ease = 'transform 165ms cubic-bezier(0.22, 1, 0.36, 1)';
+      boardEl.classList.add('is-settling');
+      boardEl.style.transition = ease;
+      boardEl.style.transform = 'translate3d(0, 0, 0)';
+      if (activeSwipeNeighbor && boardNeighborEl) {
+        const restX = activeSwipeNeighbor.dir > 0 ? bw : -bw;
+        boardNeighborEl.classList.add('is-settling');
+        boardNeighborEl.style.transition = ease;
+        boardNeighborEl.style.transform = `translate3d(${restX}px, 0, 0)`;
+      }
+      const finishReset = () => {
+        swipeSettleTimer = null;
+        pendingSwipeFinalize = null;
+        isSwipeSettling = false;
+        boardEl.classList.remove('is-settling');
+        if (boardNeighborEl) boardNeighborEl.classList.remove('is-settling');
+        boardEl.style.transition = 'none';
+        boardEl.style.transform = 'none';
+        clearSwipeNeighbor();
+        requestAnimationFrame(() => { boardEl.style.transition = ''; });
+      };
+      pendingSwipeFinalize = finishReset;
+      swipeSettleTimer = setTimeout(finishReset, 175);
     } else {
+      isSwipeSettling = false;
+      boardEl.classList.remove('is-settling');
+      if (boardNeighborEl) boardNeighborEl.classList.remove('is-settling');
       boardEl.style.transition = 'none';
       boardEl.style.transform = 'none';
-      boardEl.style.opacity = '';
+      clearSwipeNeighbor();
       requestAnimationFrame(() => { boardEl.style.transition = ''; });
     }
   };
 
-  const finishBoardGesture = (dx, dy, dt, vx, startTarget) => {
+  const finishBoardGesture = (dx, dy, dt, vx, startTarget, lockedAxis = null) => {
+    if (dragRafId) { cancelAnimationFrame(dragRafId); dragRafId = 0; }
     const bw = Math.max(240, boardWrap.clientWidth || window.innerWidth);
     const ax = Math.abs(dx), ay = Math.abs(dy);
-    if (ax > 12 || ay > 12) suppressBoardClickUntil = Date.now() + 280;
+    if (ax > 12 || ay > 12) suppressBoardClickUntil = Date.now() + 340;
 
-    if (ax >= ay * 1.05 && (ax > Math.min(68, bw * 0.18) || (ax > 22 && Math.abs(vx) > 0.30 && dt < 460))) {
+    // v51: Combine smoothed instantaneous velocity + average flick velocity so 1-frame finger pause on lift never pulls back!
+    const avgVx = dx / Math.max(1, dt);
+    const sameDirFast = (Math.abs(vx) > 0.20 && (vx * dx > 0)) || Math.abs(avgVx) > 0.20;
+    const passesDist = ax > Math.min(52, bw * 0.14);
+    const passesFlick = ax > 18 && dt < 480 && sameDirFast;
+
+    // v52: Once touchmove already locked axis === 'x', never re-reject curved thumb swipes on ax vs ay!
+    const isHorizCommit = lockedAxis === 'x' ? (ax > 10) : (ax >= ay * 1.02);
+    if (isHorizCommit && (passesDist || passesFlick)) {
       const goingNext = dx < 0;
-      const canGoPrev = (state.boardStack.length > 0 || state.depth > 0);
-      if (goingNext || canGoPrev) {
+      const dir = goingNext ? 1 : -1;
+      const hadNeighbor = Boolean(activeSwipeNeighbor && activeSwipeNeighbor.dir === dir);
+      const neighbor = ensureSwipeNeighbor(dir);
+      if (neighbor && boardNeighborEl) {
+        // v51: In instant (no-motion) mode, commit synchronously in 0ms with zero pull-back or settle lock!
+        if (state.mech === 'instant') {
+          playSfx('tap', 0);
+          commitSwipeNeighbor(neighbor);
+          return;
+        }
+        // If neighbor was just mounted (fast flick before rAF ran), place it offscreen first and reflow so it slides in cleanly
+        if (!hadNeighbor) {
+          const curMoveX = Math.max(-bw, Math.min(bw, dx));
+          boardEl.classList.add('is-scrubbing');
+          boardNeighborEl.classList.add('is-scrubbing');
+          boardEl.style.transform = `translate3d(${curMoveX.toFixed(1)}px, 0, 0)`;
+          boardNeighborEl.style.transform = `translate3d(${(dir > 0 ? curMoveX + bw : curMoveX - bw).toFixed(1)}px, 0, 0)`;
+          void boardNeighborEl.offsetWidth;
+        }
+        isSwipeSettling = true;
+        const remaining = Math.max(0, bw - Math.min(bw, ax));
+        const effSpeed = Math.max(Math.abs(vx), Math.abs(avgVx));
+        const speedBoost = Math.min(0.45, effSpeed * 0.18);
+        const dur = Math.max(115, Math.min(200, Math.round((remaining / bw) * 225 * (1 - speedBoost))));
+        const ease = `transform ${dur}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+
         boardEl.classList.remove('is-scrubbing');
-        boardEl.style.transition = 'transform 115ms cubic-bezier(0.2, 0.9, 0.3, 1), opacity 110ms ease';
-        boardEl.style.transform = `translate3d(${goingNext ? -bw * 0.38 : bw * 0.38}px, 0, 0)`;
-        boardEl.style.opacity = '0.35';
-        setTimeout(() => {
-          resetBoardDragVisual(false);
-          if (goingNext) stepRootFolio(1, document.querySelector('.macro-plate.is-core'));
-          else goUpLevel();
-        }, 105);
+        boardNeighborEl.classList.remove('is-scrubbing');
+        boardEl.classList.add('is-settling');
+        boardNeighborEl.classList.add('is-settling');
+        boardEl.style.transition = ease;
+        boardNeighborEl.style.transition = ease;
+        boardEl.style.transform = `translate3d(${goingNext ? -bw : bw}px, 0, 0)`;
+        boardNeighborEl.style.transform = 'translate3d(0, 0, 0)';
+        playSfx('tap', 0);
+
+        const doCommit = () => commitSwipeNeighbor(neighbor);
+        pendingSwipeFinalize = doCommit;
+        swipeSettleTimer = setTimeout(doCommit, dur + 10);
         return;
       }
     }
     resetBoardDragVisual(true);
-    const insideScroll = startTarget && startTarget.closest && startTarget.closest('.shelf-scroll, .art-body');
+    const insideScroll = startTarget && startTarget.closest && startTarget.closest('.shelf-scroll, .art-body, .disp-wrap, .tally-list, .tt-list');
     if (!insideScroll && ay > ax * 1.25 && ay > 54 && dt < 520) {
       if (dy < 0) openIndexSheet(); else openSheet('tunerSheet');
     }
   };
 
   boardWrap.addEventListener('touchstart', (e) => {
-    if (e.touches.length !== 1 || !canSwipeTarget(e.target)) { bGesture = null; return; }
+    if (e.touches.length !== 1) { bGesture = null; return; }
+    if (isSwipeSettling) finalizePendingSwipeSettle();
+    if (!canSwipeTarget(e.target)) { bGesture = null; return; }
     const t = e.touches[0];
     bGesture = { x0: t.clientX, y0: t.clientY, lastX: t.clientX, lastT: Date.now(), t0: Date.now(), vx: 0, dx: 0, dy: 0, axis: null, target: e.target };
   }, { passive: true });
@@ -2107,7 +3443,11 @@
     const dx = t.clientX - bGesture.x0;
     const dy = t.clientY - bGesture.y0;
     const dtStep = Math.max(1, now - bGesture.lastT);
-    bGesture.vx = (t.clientX - bGesture.lastX) / dtStep;
+    const stepDx = t.clientX - bGesture.lastX;
+    if (Math.abs(stepDx) >= 1) {
+      const instV = stepDx / dtStep;
+      bGesture.vx = bGesture.vx ? (bGesture.vx * 0.45 + instV * 0.55) : instV;
+    }
     bGesture.lastX = t.clientX;
     bGesture.lastT = now;
     bGesture.dx = dx;
@@ -2127,7 +3467,7 @@
     if (!bGesture) return;
     const g = bGesture;
     bGesture = null;
-    finishBoardGesture(g.dx, g.dy, Date.now() - g.t0, g.vx, g.target);
+    finishBoardGesture(g.dx, g.dy, Date.now() - g.t0, g.vx, g.target, g.axis);
   }, { passive: true });
 
   boardWrap.addEventListener('touchcancel', () => {
@@ -2137,7 +3477,6 @@
   }, { passive: true });
 
   // Desktop mouse pointer fallback (works on Canvas preview & desktop browsers)
-  let mGesture = null;
   boardWrap.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'touch' || e.button !== 0 || !canSwipeTarget(e.target)) return;
     mGesture = { x0: e.clientX, y0: e.clientY, lastX: e.clientX, lastT: Date.now(), t0: Date.now(), vx: 0, axis: null, target: e.target };
@@ -2154,7 +3493,7 @@
   const endMouseGesture = (e) => {
     if (!mGesture || e.pointerType === 'touch') return;
     const g = mGesture; mGesture = null;
-    finishBoardGesture(e.clientX - g.x0, e.clientY - g.y0, Date.now() - g.t0, g.vx, g.target);
+    finishBoardGesture(e.clientX - g.x0, e.clientY - g.y0, Date.now() - g.t0, g.vx, g.target, g.axis);
   };
   boardWrap.addEventListener('pointerup', endMouseGesture);
   boardWrap.addEventListener('pointercancel', () => { if (mGesture) { mGesture = null; resetBoardDragVisual(true); } });
@@ -2230,15 +3569,203 @@
     toastUndoBtn.classList.toggle('is-shown', Boolean(undoable && undoStack.length > 0));
     toastEl.classList.add('is-shown');
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(hideToast, undoable ? 3600 : 1800);
+    toastTimer = setTimeout(hideToast, undoable ? 5200 : 1800);
+  }
+
+  let _armedConfirmEl = null;
+  let _armedConfirmTimer = null;
+  function clearArmedConfirm() {
+    if (_armedConfirmTimer) { clearTimeout(_armedConfirmTimer); _armedConfirmTimer = null; }
+    if (_armedConfirmEl) {
+      if (_armedConfirmEl.dataset.origLabel != null) {
+        _armedConfirmEl.textContent = _armedConfirmEl.dataset.origLabel;
+        delete _armedConfirmEl.dataset.origLabel;
+      }
+      _armedConfirmEl.classList.remove('is-confirm-armed');
+      _armedConfirmEl = null;
+    }
+  }
+  function requireSecondTap(btn, armedText, warnToast) {
+    if (!btn) return true;
+    if (_armedConfirmEl === btn) {
+      clearArmedConfirm();
+      return true;
+    }
+    clearArmedConfirm();
+    btn.dataset.origLabel = btn.textContent;
+    btn.textContent = armedText || 'もう一度タップで実行';
+    btn.classList.add('is-confirm-armed');
+    _armedConfirmEl = btn;
+    _armedConfirmTimer = setTimeout(clearArmedConfirm, 4200);
+    playSfx('tap');
+    if (warnToast) showToast(warnToast);
+    return false;
   }
   toastUndoBtn.addEventListener('click', (e) => { e.stopPropagation(); hideToast(); performUndo(); });
   toastEl.addEventListener('click', hideToast);
   toastEl.addEventListener('pointerdown', (e) => { toastStartX = e.clientX; });
   toastEl.addEventListener('pointerup', (e) => { if (toastStartX !== null && Math.abs(e.clientX - toastStartX) > 20) hideToast(); toastStartX = null; });
 
-  function openSheet(id) { closeAllSheets(); document.getElementById(id).classList.add('is-open'); playSfx('tap'); }
-  function closeAllSheets() { document.querySelectorAll('.sheet-backdrop').forEach(s => s.classList.remove('is-open')); }
+  function openSheet(id) { closeAllSheets(); document.getElementById(id).classList.add('is-open'); syncBoardMediaPlayback(); playSfx('tap'); }
+  function closeAllSheets() {
+    clearArmedConfirm();
+    document.querySelectorAll('.sheet-backdrop').forEach(s => s.classList.remove('is-open', 'is-peek', 'is-slider-peek', 'is-kb-open'));
+    const pk = document.getElementById('btnPeekMod');
+    if (pk) pk.classList.remove('is-active');
+    document.querySelectorAll('.sheet-body.is-kb-open').forEach(b => b.classList.remove('is-kb-open'));
+    if (typeof window.closeImeDock === 'function') window.closeImeDock(true);
+    if (typeof stopUnsealCountdown === 'function') stopUnsealCountdown();
+    syncBoardMediaPlayback();
+  }
+  function bindSliderPeek(el) {
+    if (!el || el.dataset.peekBound) return;
+    el.dataset.peekBound = '1';
+    const onDown = () => { const m = document.getElementById('modSheet'); if (m && m.classList.contains('is-open')) m.classList.add('is-slider-peek'); };
+    const onUp = () => { const m = document.getElementById('modSheet'); if (m) m.classList.remove('is-slider-peek'); };
+    el.addEventListener('pointerdown', onDown);
+    el.addEventListener('pointerup', onUp);
+    el.addEventListener('pointercancel', onUp);
+    el.addEventListener('touchstart', onDown, { passive: true });
+    el.addEventListener('touchend', onUp, { passive: true });
+    el.addEventListener('touchcancel', onUp, { passive: true });
+  }
+  (() => {
+    const btnPeek = document.getElementById('btnPeekMod');
+    const modSheetEl = document.getElementById('modSheet');
+    if (btnPeek && modSheetEl) {
+      btnPeek.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const active = modSheetEl.classList.toggle('is-peek');
+        btnPeek.classList.toggle('is-active', active);
+        playSfx('tap');
+      });
+    }
+    // v57: Keyboard-Top Virtual Input Dock (#imeInputDock)
+    const imeDock = document.getElementById('imeInputDock');
+    const imeLabel = document.getElementById('imeDockLabel');
+    const imeInput = document.getElementById('imeDockInput');
+    const imeTextarea = document.getElementById('imeDockTextarea');
+    const imeCancel = document.getElementById('imeDockCancel');
+    const imeConfirm = document.getElementById('imeDockConfirm');
+    let _imeTarget = null;
+    let _imeOrigVal = '';
+    let _imeActiveBackdrop = null;
+    let _imeSwitching = false;
+
+    const syncImeDockPosition = () => {
+      if (!imeDock || !imeDock.classList.contains('is-open')) return;
+      if (window.visualViewport) {
+        const vv = window.visualViewport;
+        const bottomGap = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+        imeDock.style.bottom = `${Math.round(bottomGap)}px`;
+      } else {
+        imeDock.style.bottom = '0px';
+      }
+    };
+
+    const resolveImeFieldLabel = (el) => {
+      if (!el) return 'INPUT';
+      if (el.getAttribute && el.getAttribute('aria-label')) return el.getAttribute('aria-label');
+      const prev = el.previousElementSibling;
+      if (prev && prev.classList && prev.classList.contains('ctrl-label-row')) {
+        const lbl = prev.querySelector('.ctrl-label');
+        if (lbl && lbl.textContent.trim()) return lbl.textContent.trim();
+      }
+      if (el.placeholder) return el.placeholder.slice(0, 32);
+      return el.tagName === 'TEXTAREA' ? 'TEXT ENTRY' : 'INPUT';
+    };
+
+    window.closeImeDock = (commit = true) => {
+      if (!imeDock) return;
+      const target = _imeTarget;
+      const orig = _imeOrigVal;
+      const backdrop = _imeActiveBackdrop;
+      _imeTarget = null;
+      _imeActiveBackdrop = null;
+      imeDock.classList.remove('is-open');
+      imeDock.setAttribute('aria-hidden', 'true');
+      imeDock.style.bottom = '0px';
+      if (backdrop) backdrop.classList.remove('is-ime-docked');
+      if (target) {
+        if (!commit) {
+          target.value = orig;
+          try { target.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+        }
+        try { target.dispatchEvent(new Event('change', { bubbles: true })); } catch (_) {}
+      }
+      if (imeInput) imeInput.blur();
+      if (imeTextarea) imeTextarea.blur();
+    };
+
+    const openImeDockFor = (el) => {
+      if (!imeDock || !el || _imeSwitching) return;
+      if (el.id === 'imeDockInput' || el.id === 'imeDockTextarea' || el.id === 'concordanceInput' || el.id === 'unsealKeyInput') return;
+      if (el.readOnly || el.disabled) return;
+      const isTextArea = el.tagName === 'TEXTAREA';
+      const isTextInput = el.tagName === 'INPUT' && /^(text|url|search|email|tel|number|)$/i.test(el.type || 'text');
+      if (!isTextArea && !isTextInput) return;
+      const sheetBody = el.closest && el.closest('.sheet-body');
+      if (!sheetBody) return;
+
+      _imeSwitching = true;
+      _imeTarget = el;
+      _imeOrigVal = el.value || '';
+      _imeActiveBackdrop = sheetBody.closest('.sheet-backdrop');
+      if (imeLabel) imeLabel.textContent = resolveImeFieldLabel(el);
+
+      const activeField = isTextArea ? imeTextarea : imeInput;
+      const hiddenField = isTextArea ? imeInput : imeTextarea;
+      if (hiddenField) hiddenField.style.display = 'none';
+      if (activeField) {
+        activeField.style.display = 'block';
+        activeField.value = _imeOrigVal;
+        activeField.placeholder = el.placeholder || '';
+        if (!isTextArea) activeField.type = (el.type === 'url' || el.type === 'email' || el.type === 'number') ? el.type : 'text';
+      }
+      if (_imeActiveBackdrop) _imeActiveBackdrop.classList.add('is-ime-docked');
+      imeDock.classList.add('is-open');
+      imeDock.setAttribute('aria-hidden', 'false');
+      syncImeDockPosition();
+      setTimeout(() => {
+        if (activeField) {
+          activeField.focus();
+          try { const len = activeField.value.length; activeField.setSelectionRange(len, len); } catch (_) {}
+        }
+        syncImeDockPosition();
+        _imeSwitching = false;
+      }, 20);
+    };
+
+    const bindDockMirror = (fieldEl, isMulti) => {
+      if (!fieldEl) return;
+      fieldEl.addEventListener('input', () => {
+        if (!_imeTarget) return;
+        _imeTarget.value = fieldEl.value;
+        try { _imeTarget.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+      });
+      if (!isMulti) {
+        fieldEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); window.closeImeDock(true); }
+          if (e.key === 'Escape') { e.preventDefault(); window.closeImeDock(false); }
+        });
+      }
+    };
+    bindDockMirror(imeInput, false);
+    bindDockMirror(imeTextarea, true);
+    if (imeConfirm) imeConfirm.addEventListener('click', () => { window.closeImeDock(true); playSfx('tap'); });
+    if (imeCancel) imeCancel.addEventListener('click', () => { window.closeImeDock(false); playSfx('tap'); });
+
+    document.addEventListener('focusin', (e) => {
+      const t = e.target;
+      if (t && t.closest && t.closest('.sheet-body')) {
+        openImeDockFor(t);
+      }
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncImeDockPosition);
+      window.visualViewport.addEventListener('scroll', syncImeDockPosition);
+    }
+  })();
   function safeEvalMath(expr) {
     const clean = expr.replace(/\s+/g, '');
     if (!/^[0-9+\-*/().]+$/.test(clean) || !/[+\-*/]/.test(clean)) return null;
@@ -2290,7 +3817,7 @@
 
     const grid = document.getElementById('classifiedGrid');
     grid.innerHTML = '';
-    const filtered = APP_CATALOG.filter(a => !q || (a.name || '').toLowerCase().includes(q) || (a.cat || '').toLowerCase().includes(q) || (a.glyph || '').toLowerCase().includes(q) || (a.pkg || '').toLowerCase().includes(q) || (a.url || '').toLowerCase().includes(q));
+    const filtered = APP_CATALOG.filter(a => !isAppHidden(a) && (!q || (a.name || '').toLowerCase().includes(q) || (a.cat || '').toLowerCase().includes(q) || (a.glyph || '').toLowerCase().includes(q) || (a.pkg || '').toLowerCase().includes(q) || (a.url || '').toLowerCase().includes(q)));
     document.getElementById('classifiedCount').textContent = `${filtered.length} APPS`;
     filtered.forEach((app, idx) => {
       const card = document.createElement('button');
@@ -2310,6 +3837,7 @@
       });
       grid.appendChild(card);
     });
+    renderHiddenAppsRestoreList();
   }
 
   document.querySelectorAll('[data-idx-tab]').forEach(tab => tab.addEventListener('click', () => {
@@ -2325,11 +3853,35 @@
     playSfx('tap');
   });
 
+  function switchMasterEditionOnly(ed, labelText = '') {
+    const m = EDITION_META[ed];
+    if (!m) return;
+    let pausedAuto = false;
+    if (state.shell && state.shell.autoEdition) {
+      state.shell.autoEdition = false;
+      pausedAuto = true;
+    }
+    state.edition = ed;
+    state.font = m.font;
+    state.substrate = m.sub;
+    state.bleed = m.bleed;
+    if (ed !== 'night' && ed !== 'blueprint' && ed !== 'obsidian' && state.shell) state.shell.dayEdition = ed;
+    saveState();
+    syncVisualTheme();
+    syncAutoEditionUi();
+    renderBackingSubstrate();
+    renderBoard(false);
+    if (pausedAuto) {
+      showToast(`${labelText || ed.toUpperCase()}へ切替（自動切替をOFFにしました）`);
+    } else if (labelText) {
+      showToast(`意匠切替：${labelText}（組版は維持）`);
+    }
+  }
+
   document.querySelectorAll('#segFocusShift .seg-btn').forEach(b => b.addEventListener('click', () => {
-    const ed = b.dataset.ed, m = EDITION_META[ed];
-    state.edition = ed; state.font = m.font; state.substrate = m.sub; state.bleed = m.bleed;
-    saveState(); syncVisualTheme(); renderBackingSubstrate(); renderBoard(false); closeAllSheets();
-    playSfx('musica', 4); showToast(`紙面切替：${b.textContent}`);
+    switchMasterEditionOnly(b.dataset.ed, b.textContent);
+    closeAllSheets();
+    playSfx('musica', 4);
   }));
 
   function collectTreeLeaves(node, out = []) {
@@ -2488,7 +4040,7 @@
       state.depth = depth;
       state.boardStack = stackPath.map(s => ({ id: s.id, title: s.title }));
       state.selectedLeafId = null;
-      renderBoard(state.mech === 'gc-roll');
+      renderBoard(state.mech === 'gc-roll', { reuseCache: true });
     });
   }
 
@@ -2641,7 +4193,7 @@
     renderBoard(false);
     renderFolioTree();
     playSfx('snap');
-    showToast(`${deletedCount} 面を一括削除しました`);
+    showToast(`${deletedCount} 面を一括削除しました`, true);
   }
 
   function renderFolioTree() {
@@ -2832,6 +4384,10 @@
 
   function syncVisualTheme() {
     const meta = EDITION_META[state.edition] || EDITION_META.prophet;
+    document.documentElement.dataset.edition = state.edition;
+    document.documentElement.dataset.font = state.font;
+    document.documentElement.dataset.substrate = state.substrate;
+    document.documentElement.style.backgroundColor = '';
     document.body.dataset.edition = state.edition;
     document.body.dataset.font = state.font;
     document.body.dataset.substrate = state.substrate;
@@ -2858,6 +4414,9 @@
     document.documentElement.style.setProperty('--bleed-opacity', (state.bleed / 100).toFixed(3));
 
     document.body.classList.toggle('is-instant', state.mech === 'instant');
+    const shStyleNames = { medallion: '印章メダリオン', hatching: '45°斜線版画', dropcap: '装飾活字', classifieds: '案内広告リスト', classic: '標準四角タイル' };
+    const vSh = document.getElementById('valShelfStyle'); if (vSh) vSh.textContent = shStyleNames[state.shelfStyle || 'medallion'] || '印章メダリオン';
+    document.querySelectorAll('#segShelfStyle1 .seg-btn, #segShelfStyle2 .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.val === (state.shelfStyle || 'medallion')));
     document.getElementById('valMech').textContent = state.mech === 'instant' ? 'INSTANT CUT (0ms)' : state.mech === 'fractal' ? 'VORTEX FOLD' : state.mech === 'spiral-roll' ? 'SPIRAL CASCADE' : state.mech === 'clockwork-vortex' ? 'ESCAPEMENT FOLD' : state.mech === 'roll-cascade' ? 'CUBE CASCADE' : state.mech === 'q-cascade' ? 'QUAD CASCADE' : 'SINGLE ROLL';
     document.getElementById('valSteps').textContent = `${state.rollSteps} Steps`;
     document.getElementById('valWave').textContent = `${state.waveMs}ms`;
@@ -2932,7 +4491,11 @@
     purgeOrphanSubLayouts(); saveState(); syncVisualTheme(); renderBoard(false); playSfx('musica', 4);
     showToast(`組版テンプレート「${TPL_LABELS[tplId]}」を適用しました`, true);
   }
-  document.querySelectorAll('#segTpl1 .seg-btn, #segTpl2 .seg-btn').forEach(b => b.addEventListener('click', () => applyBoardTemplate(b.dataset.tpl)));
+  document.querySelectorAll('#segTpl1 .seg-btn, #segTpl2 .seg-btn').forEach(b => b.addEventListener('click', () => {
+    const lbl = TPL_LABELS[b.dataset.tpl] || b.textContent;
+    if (!requireSecondTap(b, 'もう一度で上書き', `注意：現在面の組版を「${lbl}」で上書きします（もう一度タップで実行）`)) return;
+    applyBoardTemplate(b.dataset.tpl);
+  }));
 
   document.querySelectorAll('#segMech .seg-btn, #segMech2 .seg-btn, #segMech3 .seg-btn').forEach(b => b.addEventListener('click', () => { state.mech = b.dataset.val; saveState(); syncVisualTheme(); updateHeaderUi(); playSfx(state.mech === 'instant' ? 'tap' : 'musica', 3); }));
   document.querySelectorAll('#segSteps .seg-btn').forEach(b => b.addEventListener('click', () => { state.rollSteps = Number(b.dataset.val); saveState(); syncVisualTheme(); playSfx('snap'); }));
@@ -2940,11 +4503,8 @@
   document.querySelectorAll('#segDensity .seg-btn').forEach(b => b.addEventListener('click', () => { setBoardDensity(Number(b.dataset.val)); saveState(); syncVisualTheme(); renderBoard(false); playSfx('snap'); }));
 
   document.querySelectorAll('#segEdition .seg-btn').forEach(b => b.addEventListener('click', () => {
-    const ed = b.dataset.val;
-    const meta = EDITION_META[ed]; if (!meta) return;
-    state.edition = ed; state.font = meta.font; state.substrate = meta.sub; state.bleed = meta.bleed;
-    if (ed !== 'night') state.shell.dayEdition = ed;
-    saveState(); syncVisualTheme(); renderBackingSubstrate(); renderBoard(false); playSfx('snap');
+    switchMasterEditionOnly(b.dataset.val, b.textContent);
+    playSfx('snap');
   }));
 
   // =========================================================
@@ -3028,7 +4588,7 @@
       };
       state.layouts[`${bk}_1`] = { id: nextId(), type: 'memo', rules: 'horiz', alpha: 1, config: makeDefaultConfigForType('memo') };
       state.layouts[`${bk}_2`] = { id: nextId(), type: 'weather', rules: 'none', alpha: 1, config: makeDefaultConfigForType('weather') };
-      showToast('「平日・実用版」へ着せ替えました（元に戻す可）');
+      showToast('「平日・実用版」へ組版を上書きしました', true);
     } else if (kind === 'holiday') {
       setBoardDensity(4, bk);
       setBoardCoreMode('mini', bk);
@@ -3039,7 +4599,7 @@
         a: { id: nextId(), type: 'phonograph', rules: 'none', alpha: 1, config: makeDefaultConfigForType('phonograph') },
         b: { id: nextId(), type: 'article', rules: 'none', alpha: 1, config: makeDefaultConfigForType('article') }
       };
-      showToast('「休日・画報版」へ着せ替えました（元に戻す可）');
+      showToast('「休日・画報版」へ組版を上書きしました', true);
     } else if (kind === 'focus') {
       setBoardDensity(4, bk);
       setBoardCoreMode('hidden', bk);
@@ -3050,7 +4610,7 @@
       };
       state.layouts[`${bk}_1`] = { id: nextId(), type: 'phonograph', rules: 'none', alpha: 1, config: makeDefaultConfigForType('phonograph') };
       state.layouts[`${bk}_2`] = { id: nextId(), type: 'memo', rules: 'horiz', alpha: 1, config: makeDefaultConfigForType('memo') };
-      showToast('「集中・無音版」へ着せ替えました（元に戻す可）');
+      showToast('「集中・無音版」へ組版を上書きしました', true);
     }
     saveState(); renderBoard(false); closeAllSheets(); playSfx('snap');
   }
@@ -3067,14 +4627,21 @@
       applyBtn.type = 'button'; applyBtn.className = 'action-btn';
       applyBtn.textContent = `▣ ${pr.name}`;
       applyBtn.addEventListener('click', () => {
+        if (!requireSecondTap(applyBtn, 'もう一度で全面上書き', `注意：全面の組版を「${pr.name}」で上書きします（もう一度タップで実行）`)) return;
         pushLayoutUndo();
         state.layouts = JSON.parse(JSON.stringify(pr.layouts || {}));
         if (pr.boardDensities) state.boardDensities = JSON.parse(JSON.stringify(pr.boardDensities));
         if (pr.boardCoreModes) state.boardCoreModes = JSON.parse(JSON.stringify(pr.boardCoreModes));
         if (pr.boardCoreRatios) state.boardCoreRatios = JSON.parse(JSON.stringify(pr.boardCoreRatios));
-        if (pr.edition && EDITION_META[pr.edition]) state.edition = pr.edition;
-        saveState(); syncVisualTheme(); renderBoard(false); closeAllSheets(); playSfx('snap');
-        showToast(`組版セット「${pr.name}」を適用しました`);
+        if (pr.edition && EDITION_META[pr.edition]) {
+          const m = EDITION_META[pr.edition];
+          state.edition = pr.edition;
+          state.font = m.font;
+          state.substrate = m.sub;
+          state.bleed = m.bleed;
+        }
+        saveState(); syncVisualTheme(); renderBackingSubstrate(); renderBoard(false); closeAllSheets(); playSfx('snap');
+        showToast(`組版セット「${pr.name}」を適用しました`, true);
       });
       const delBtn = document.createElement('button');
       delBtn.type = 'button'; delBtn.className = 'preset-del-btn'; delBtn.textContent = '×';
@@ -3088,6 +4655,7 @@
   }
 
   document.querySelectorAll('#segEditionPreset .seg-btn').forEach(b => b.addEventListener('click', () => {
+    if (!requireSecondTap(b, 'もう一度で上書き', `注意：現在面の組版を「${b.textContent}」で上書きします（もう一度タップで実行）`)) return;
     applyBuiltInEditionPreset(b.dataset.edp);
   }));
   document.getElementById('btnSaveEditionPreset')?.addEventListener('click', () => {
@@ -3125,9 +4693,17 @@
     runPythagoraAndCascade(document.querySelector('.macro-plate.is-core'), () => renderBoard(false));
   });
   document.getElementById('btnTestGC').addEventListener('click', () => { closeAllSheets(); playSfx('roll', 0); renderBoard(true); });
-  document.getElementById('btnResetLayout').addEventListener('click', () => { pushLayoutUndo(); for (let i = 0; i < 6; i++) delete state.layouts[`${currentBoardKey()}_${i}`]; purgeOrphanSubLayouts(); saveState(); closeAllSheets(); renderBoard(false); showToast('初期紙面に戻しました', true); });
+  document.getElementById('btnResetLayout').addEventListener('click', (e) => {
+    if (!requireSecondTap(e.currentTarget, 'もう一度タップで現在面をリセット', '注意：この面の組版を初期紙面に戻します（もう一度タップで実行）')) return;
+    pushLayoutUndo();
+    for (let i = 0; i < 6; i++) delete state.layouts[`${currentBoardKey()}_${i}`];
+    purgeOrphanSubLayouts();
+    saveState(); closeAllSheets(); renderBoard(false);
+    showToast('初期紙面に戻しました', true);
+  });
 
   function updateLiveClocks() {
+    if (document.hidden || isSwipeSettling || (bGesture && bGesture.axis === 'x') || (mGesture && mGesture.axis === 'x')) return;
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, '0'), mm = String(now.getMinutes()).padStart(2, '0'), ss = String(now.getSeconds()).padStart(2, '0');
     const strip = document.getElementById('stripClock');
@@ -3146,6 +4722,7 @@
     document.querySelectorAll('[data-live-clock="hms"]').forEach(el => el.textContent = `${hh}:${mm}:${ss}`);
     document.querySelectorAll('[data-live-clock="solari"]').forEach(el => el.innerHTML = renderSolariHtml(`${hh}:${mm}:${ss}`));
     liveCanvases.clocks.forEach(it => drawVictorianClock(it.canvas, it.size, now));
+    if (typeof updateChronoNodesInPlace === 'function') updateChronoNodesInPlace();
     const vcv = document.getElementById('viewerClockCanvas'); if (vcv && viewer.classList.contains('is-open')) drawVictorianClock(vcv, 188, now);
     // v13: Monstro 1Hz Idling Breath (Escapement Gear Tick + Core Emblem Counter-Rotation)
     const secAngle = now.getSeconds() * 3;
@@ -3157,6 +4734,8 @@
       syncWireUi();
       if (wireSec === 0) { wireRunning = false; syncWireUi(); playSfx('musica', 5); showToast('電信タイマー完了！'); }
     }
+    pollAndroidMediaFast();
+    syncPhonographProgressBars();
   }
 
   function escapeHtml(s) { return String(s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m])); }
@@ -3199,6 +4778,13 @@
     document.querySelectorAll('#segShowStrip .seg-btn').forEach(b => b.classList.toggle('is-active', (b.dataset.val === '1') === Boolean(sh.showStrip)));
     document.querySelectorAll('#segShowPStrip .seg-btn').forEach(b => b.classList.toggle('is-active', (b.dataset.val === '1') === Boolean(sh.showPStrip)));
     document.querySelectorAll('#segDockSize .seg-btn').forEach(b => b.classList.toggle('is-active', (b.dataset.val === '1') === Boolean(sh.compactDock)));
+    document.querySelectorAll('#segShowBulletin .seg-btn').forEach(b => b.classList.toggle('is-active', (b.dataset.val === '1') === Boolean(sh.showBulletin)));
+    document.querySelectorAll('#segBulletinMode .seg-btn').forEach(b => b.classList.toggle('is-active', b.dataset.val === (sh.bulletinMode || 'auto')));
+    const vBul = document.getElementById('valShowBulletin'); if (vBul) vBul.textContent = sh.showBulletin ? '表示' : '非表示';
+    const iBTag = document.getElementById('inpBulletinTag'); if (iBTag && document.activeElement !== iBTag) iBTag.value = sh.bulletinTag || 'BULLETIN';
+    const iBTxt = document.getElementById('inpBulletinText'); if (iBTxt && document.activeElement !== iBTxt) iBTxt.value = sh.bulletinText || '';
+    const iBDate = document.getElementById('inpBulletinDate'); if (iBDate && document.activeElement !== iBDate) iBDate.value = sh.bulletinDate || '';
+    if (typeof updateBulletinStrip === 'function') updateBulletinStrip();
   }
 
   document.getElementById('ebShell').addEventListener('click', () => { syncShellChrome(); openSheet('shellSheet'); });
@@ -3375,203 +4961,7 @@
     }
   }
 
-  function parseRssXmlText(xmlText) {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(xmlText, 'text/xml');
-    const feedTitle = (doc.querySelector('channel > title, feed > title')?.textContent || 'EXTERNAL WIRE').trim();
-    let nodes = Array.from(doc.querySelectorAll('item'));
-    const isAtom = nodes.length === 0;
-    if (isAtom) nodes = Array.from(doc.querySelectorAll('entry'));
-    const stripHtml = (s) => (s || '').replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    const items = nodes.slice(0, 8).map(el => {
-      const title = stripHtml(el.querySelector('title')?.textContent || '').slice(0, 80);
-      const rawDesc = el.querySelector('description, summary, content')?.textContent || '';
-      const desc = stripHtml(rawDesc).slice(0, 240);
-      let link = '';
-      if (isAtom) {
-        const lEl = el.querySelector('link[href]');
-        link = lEl ? (lEl.getAttribute('href') || '').trim() : (el.querySelector('link')?.textContent || '').trim();
-      } else {
-        link = (el.querySelector('link')?.textContent || '').trim();
-      }
-      return { title, desc, link: normalizeWebUrl(link) };
-    }).filter(it => it.title);
-    if (!items.length) return null;
-    return { feedTitle, items };
-  }
-
-  function parseHtmlFallback(htmlText, pageUrl) {
-    try {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(htmlText, 'text/html');
-      const alt = doc.querySelector('link[rel~="alternate"][type*="rss" i][href], link[rel~="alternate"][type*="atom" i][href], link[rel~="alternate"][type*="xml" i][href]');
-      if (alt) {
-        const href = (alt.getAttribute('href') || '').trim();
-        if (href) {
-          try { return { discoveredFeedUrl: new URL(href, pageUrl).href }; } catch (_) {}
-        }
-      }
-      const ogTitle = doc.querySelector('meta[property="og:title"]')?.getAttribute('content') || '';
-      const rawTitle = (ogTitle || doc.querySelector('title')?.textContent || '').replace(/\s+/g, ' ').trim();
-      const ogDesc = doc.querySelector('meta[property="og:description"]')?.getAttribute('content')
-        || doc.querySelector('meta[name="description"]')?.getAttribute('content') || '';
-      const desc = ogDesc.replace(/\s+/g, ' ').trim().slice(0, 240);
-      let host = 'WEB DISPATCH';
-      try { host = new URL(pageUrl).hostname.replace(/^www\./, '').toUpperCase(); } catch (_) {}
-      if (rawTitle) {
-        return { feedTitle: host, items: [{ title: rawTitle.slice(0, 80), desc: desc || pageUrl, link: pageUrl }] };
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  const _nativeFetchPending = new Map();
-  let _nativeFetchSeq = 1;
-  window.__meridianNativeFetchDone = (reqId, text) => {
-    const entry = _nativeFetchPending.get(reqId);
-    if (!entry) return;
-    _nativeFetchPending.delete(reqId);
-    clearTimeout(entry.timer);
-    entry.resolve(typeof text === 'string' ? text : '');
-  };
-  function nativeFetchTextAsync(url) {
-    return new Promise((resolve) => {
-      if (!HAS_ANDROID_BRIDGE) { resolve(''); return; }
-      if (typeof window.AndroidBridge.fetchUrlTextAsync === 'function') {
-        const reqId = `nf_${Date.now()}_${_nativeFetchSeq++}`;
-        const timer = setTimeout(() => {
-          _nativeFetchPending.delete(reqId);
-          resolve('');
-        }, 9000);
-        _nativeFetchPending.set(reqId, { resolve, timer });
-        try {
-          window.AndroidBridge.fetchUrlTextAsync(reqId, url);
-        } catch (_) {
-          _nativeFetchPending.delete(reqId);
-          clearTimeout(timer);
-          resolve('');
-        }
-        return;
-      }
-      if (typeof window.AndroidBridge.fetchUrlText === 'function') {
-        try { resolve(window.AndroidBridge.fetchUrlText(url) || ''); } catch (_) { resolve(''); }
-        return;
-      }
-      resolve('');
-    });
-  }
-
-  async function fetchRawTextMulti(url) {
-    if (HAS_ANDROID_BRIDGE) {
-      try {
-        const txt = await nativeFetchTextAsync(url);
-        if (txt && txt.length > 30) return txt;
-      } catch (_) {}
-    }
-    for (const target of [`https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`, url]) {
-      try {
-        const r = await fetch(target);
-        if (r.ok) {
-          const txt = await r.text();
-          if (txt && txt.length > 30) return txt;
-        }
-      } catch (_) {}
-    }
-    return '';
-  }
-
-  async function fetchRssFeedMulti(url, allowDiscover = true) {
-    const rawText = await fetchRawTextMulti(url);
-    if (rawText) {
-      const parsed = parseRssXmlText(rawText);
-      if (parsed) return parsed;
-      const htmlRes = parseHtmlFallback(rawText, url);
-      if (htmlRes && htmlRes.discoveredFeedUrl && allowDiscover && htmlRes.discoveredFeedUrl !== url) {
-        try {
-          const sub = await fetchRssFeedMulti(htmlRes.discoveredFeedUrl, false);
-          if (sub) return sub;
-        } catch (_) {}
-      }
-      if (htmlRes && htmlRes.items) return htmlRes;
-    }
-    try {
-      const resp = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`);
-      if (resp.ok) {
-        const data = await resp.json();
-        const rawItems = (data.items || []).slice(0, 8);
-        if (rawItems.length) {
-          return {
-            feedTitle: (data.feed?.title || 'EXTERNAL WIRE').trim(),
-            items: rawItems.map(it => ({
-              title: (it.title || '').slice(0, 80),
-              desc: (it.description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240),
-              link: normalizeWebUrl(it.link || '')
-            }))
-          };
-        }
-      }
-    } catch (_) {}
-    throw new Error('All RSS/site fetch paths failed');
-  }
-
-  async function syncRssFeed(silent = false, targetNode = null) {
-    const rawUrl = (targetNode && targetNode.config && targetNode.config.rssUrl) ? targetNode.config.rssUrl : (state.shell.rssUrl || '');
-    const url = normalizeWebUrl(rawUrl);
-    if (!url) { if (!silent) showToast('購読するサイトの RSS URL を入力してください'); return false; }
-    const lbl = document.getElementById('valLiveSync');
-    if (lbl && !silent) lbl.textContent = '購読取得中…';
-    try {
-      const parsed = await fetchRssFeedMulti(url);
-      const rssItems = parsed.items;
-      const first = rssItems[0];
-      const title = first.title;
-      const desc = first.desc;
-      let rawSiteName = (parsed.feedTitle || '').trim();
-      if (!rawSiteName || rawSiteName === 'EXTERNAL WIRE') {
-        try { rawSiteName = new URL(url).hostname.replace(/^www\./, ''); } catch (_) { rawSiteName = 'SITE'; }
-      }
-      const cleanSiteName = rawSiteName.slice(0, 32);
-      const applyToNode = (n) => {
-        if (!n.config) n.config = {};
-        n.config.kicker = cleanSiteName;
-        n.config.headline = title;
-        n.config.headlineJp = cleanSiteName;
-        n.config.body = desc || n.config.body || '';
-        n.config.link = first.link || url;
-        n.config.rssUrl = url;
-        n.config.rssItems = rssItems;
-        n.config.rssIdx = 0;
-      };
-      if (targetNode) {
-        applyToNode(targetNode);
-      } else {
-        FOLIO_DISPATCHES[0].kicker = cleanSiteName;
-        FOLIO_DISPATCHES[0].headline = title;
-        FOLIO_DISPATCHES[0].headlineJp = cleanSiteName;
-        if (desc) FOLIO_DISPATCHES[0].body = desc;
-        const visit = (n) => {
-          if (!n) return;
-          if (n.dir) { visit(n.a); visit(n.b); return; }
-          if (n.type === 'article') applyToNode(n);
-        };
-        Object.keys(state.layouts).forEach(k => visit(state.layouts[k]));
-        // Also ensure current board plates are populated if not yet materialized
-        for (let i = 0; i < Math.max(1, getBoardDensity() - 1); i++) {
-          visit(getPlateTree(state.depth, i));
-        }
-      }
-      state.rssUpdatedAt = Date.now();
-      saveState(); renderBoard(false);
-      if (!silent && !targetNode) closeAllSheets();
-      if (lbl) lbl.textContent = '購読同期済';
-      if (!silent) showToast(`購読見出し「${title.slice(0, 20)}…」を取り込みました`);
-      return true;
-    } catch (_) {
-      if (lbl && !silent) lbl.textContent = '取得失敗';
-      if (!silent) showToast('RSS取得に失敗しました（URLまたは通信環境を確認してください）');
-      return false;
-    }
-  }
+  // RSS engine moved to meridian-rss.js (v57)
 
   document.getElementById('btnFetchLocalWx').addEventListener('click', () => syncLiveLocalWeather(true));
   document.getElementById('btnFetchRss').addEventListener('click', async () => {
@@ -3634,43 +5024,72 @@
   updateHeaderUi = function() { origUpdateHeader(); syncThumbIndex(); };
 
   // Also push undo when inspector changes module type or rules
-  ['segModType1', 'segModType2', 'segLeafRules'].forEach(id => {
+  ['segModType1', 'segModType2', 'segModType3', 'segModType4', 'segModType5', 'segLeafRules'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener('pointerdown', () => pushLayoutUndo(), true);
   });
 
-  loadState();
-  syncVisualTheme();
-  syncShellChrome();
-  syncUndoUi();
-  renderBackingSubstrate();
-  renderBoard(true);
-  updateLiveClocks();
-  setInterval(updateLiveClocks, 1000);
-  if (HAS_ANDROID_BRIDGE) {
-    syncAndroidNativeData();
+  function bootMeridianApp() {
+    loadState();
+    syncVisualTheme();
+    syncShellChrome();
+    syncUndoUi();
     renderBoard(false);
-    setInterval(syncAndroidNativeData, 30000);
-    const bHome = document.getElementById('btnAndroidHome');
-    if (bHome) bHome.addEventListener('click', () => window.AndroidBridge.openHomeSettings());
-    const bNotif = document.getElementById('btnAndroidNotif');
-    if (bNotif) bNotif.addEventListener('click', () => window.AndroidBridge.openNotificationSettings());
-    const bIcon = document.getElementById('btnAndroidIconMode');
-    if (bIcon) bIcon.addEventListener('click', () => {
-      state.nativeIcons = (state.nativeIcons === false);
-      saveState();
-      syncAndroidNativeData();
-      renderBoard(false);
-      playSfx('tap');
-      showToast(state.nativeIcons ? 'シェルフを銅版画アイコンにしました' : 'シェルフを活字グリフにしました');
+    if (typeof updateBulletinStrip === 'function') updateBulletinStrip();
+    if (typeof updateScrapbookButtonLabel === 'function') updateScrapbookButtonLabel();
+    if (typeof renderSealedAppsVaultList === 'function') renderSealedAppsVaultList();
+    if (typeof syncMorningBriefToggleBtn === 'function') syncMorningBriefToggleBtn();
+    updateLiveClocks();
+    requestAnimationFrame(() => {
+      renderBackingSubstrate();
+      if (HAS_ANDROID_BRIDGE) {
+        syncAndroidStatusOnly();
+        syncAndroidMediaAndCalendar();
+        refreshPhonographWidgetsInPlace();
+        badgeVersion++;
+        if (activeFolioEntry) syncEntryBadgesIfNeeded(activeFolioEntry);
+      }
     });
+    setInterval(updateLiveClocks, 1000);
+    setTimeout(() => { if (typeof maybeAutoRefreshDailyRss === 'function') maybeAutoRefreshDailyRss(false); }, 2500);
+    setInterval(() => { if (androidMediaState.active && androidMediaState.isPlaying) syncPhonographProgressBars(); }, 250);
+    if (HAS_ANDROID_BRIDGE) {
+      // Defer 149-app PackageManager scan until after first paint for snappy launch
+      setTimeout(() => syncAndroidInstalledApps(false), 180);
+      setInterval(() => {
+        if (!document.hidden) { syncAndroidStatusOnly(); syncAndroidMediaAndCalendar(); }
+      }, 30000);
+      const bHome = document.getElementById('btnAndroidHome');
+      if (bHome) bHome.addEventListener('click', () => window.AndroidBridge.openHomeSettings());
+      const bNotif = document.getElementById('btnAndroidNotif');
+      if (bNotif) bNotif.addEventListener('click', () => window.AndroidBridge.openNotificationSettings());
+      const bIcon = document.getElementById('btnAndroidIconMode');
+      if (bIcon) bIcon.addEventListener('click', () => {
+        state.nativeIcons = (state.nativeIcons === false);
+        saveState();
+        syncAndroidStatusOnly();
+        renderBoard(false);
+        playSfx('tap');
+        showToast(state.nativeIcons ? 'シェルフを銅版画アイコンにしました' : 'シェルフを活字グリフにしました');
+      });
+    }
   }
-  syncLiveLocalWeather(false);
 
   let resizeTimer = null;
+  let lastViewportW = window.innerWidth;
+  let lastViewportH = window.innerHeight;
   window.addEventListener('resize', () => {
+    const ae = document.activeElement;
+    const isTyping = !!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable));
+    const curW = window.innerWidth;
+    const curH = window.innerHeight;
+    // Ignore soft-keyboard vertical resize while typing (prevents TELEGRAM keyboard collapse)
+    if (isTyping && Math.abs(curW - lastViewportW) < 4) return;
+    if (Math.abs(curW - lastViewportW) < 4 && Math.abs(curH - lastViewportH) < 48) return;
+    lastViewportW = curW;
+    lastViewportH = curH;
     if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { renderBackingSubstrate(); renderBoard(false); }, 100);
+    resizeTimer = setTimeout(() => { renderBackingSubstrate(); renderBoard(false); }, 140);
   });
 
   // =========================================================
@@ -3694,7 +5113,11 @@
     updateFolioBulkBar();
     playSfx('tap');
   });
-  document.getElementById('btnFolioBulkDel')?.addEventListener('click', bulkDeleteSelectedFolios);
+  document.getElementById('btnFolioBulkDel')?.addEventListener('click', (e) => {
+    if (selectedFolioKeys.size === 0) return;
+    if (!requireSecondTap(e.currentTarget, `もう一度で ${selectedFolioKeys.size}面を削除`, `注意：選択中の ${selectedFolioKeys.size} 面を削除します（もう一度タップで実行）`)) return;
+    bulkDeleteSelectedFolios();
+  });
   document.getElementById('btnAddNewFolio')?.addEventListener('click', () => {
     const active = getActiveRootFolios();
     const nextNum = (active.length ? active[active.length - 1] : 0) + 1;
@@ -3794,7 +5217,8 @@
     showToast('目録から削除しました');
   });
   const btnResetApps = document.getElementById('btnResetApps');
-  if (btnResetApps) btnResetApps.addEventListener('click', () => {
+  if (btnResetApps) btnResetApps.addEventListener('click', (e) => {
+    if (!requireSecondTap(e.currentTarget, 'もう一度タップで目録を初期化', '注意：アプリ目録を標準へ戻します（もう一度タップで実行）')) return;
     APP_CATALOG = DEFAULT_APP_CATALOG.map(a => ({ ...a }));
     saveState(); renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
     showToast('アプリ目録を標準へ戻しました');
@@ -3906,7 +5330,6 @@
     });
   }
 
-  syncAndroidMediaAndCalendar();
   evaluateAutoEdition(true);
   setInterval(() => evaluateAutoEdition(true), 60000);
 
@@ -3989,3 +5412,261 @@
   if (tInpEl) tInpEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); executeTelegraphLookup(); } });
   const tGoBtn = document.getElementById('btnTelegraphGo');
   if (tGoBtn) tGoBtn.addEventListener('click', executeTelegraphLookup);
+
+
+  // =========================================================
+  // v51: 6 NEW MODULES + BULLETIN STRIP + CONCORDANCE HELPERS
+  // =========================================================
+  function getTodayDateKey(d = new Date()) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  function getLastNDaysKeys(n = 7) {
+    const out = [];
+    const now = new Date();
+    for (let i = n - 1; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      out.push(getTodayDateKey(d));
+    }
+    return out;
+  }
+  function formatTallyMarks(cnt) {
+    const c = Math.max(0, Number(cnt) || 0);
+    if (c === 0) return '·';
+    if (c <= 4) return '|'.repeat(c);
+    const fives = Math.floor(c / 5);
+    const rem = c % 5;
+    if (fives <= 2) return '卌'.repeat(fives) + (rem ? ' ' + '|'.repeat(rem) : '');
+    return `×${c}`;
+  }
+  function parseEpigraphEntries(raw) {
+    const lines = String(raw || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    return lines.map(line => {
+      const idx = line.lastIndexOf('|');
+      if (idx > 0) return { text: line.slice(0, idx).trim(), src: line.slice(idx + 1).trim() };
+      return { text: line, src: '' };
+    });
+  }
+  function parseManualTimetable(raw) {
+    return String(raw || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean).slice(0, 5).map(line => {
+      const m = line.match(/^(\d{1,2}:\d{2})\s+(.+)$/);
+      if (m) return { timeLabel: m[1], title: m[2] };
+      return { timeLabel: 'PLAN', title: line };
+    });
+  }
+
+  // --- Chronometer helpers ---
+  function computeChronoRemainingMs(cfg) {
+    if (!cfg) return 0;
+    if (cfg.mode === 'stopwatch') {
+      const base = Number(cfg.swElapsed) || 0;
+      return cfg.running && cfg.swStartAt ? base + Math.max(0, Date.now() - cfg.swStartAt) : base;
+    }
+    if (cfg.running && cfg.endAt) {
+      return Math.max(0, cfg.endAt - Date.now());
+    }
+    return Math.max(0, Number(cfg.remainMs ?? cfg.durationMs ?? (25 * 60 * 1000)));
+  }
+  function formatChronoDisplay(cfg) {
+    const ms = computeChronoRemainingMs(cfg);
+    const totalSec = Math.ceil(ms / 1000);
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  function computeChronoProgressPct(cfg) {
+    if (!cfg) return 0;
+    if (cfg.mode === 'stopwatch') {
+      const ms = computeChronoRemainingMs(cfg);
+      return ((ms % 60000) / 60000) * 100;
+    }
+    const dur = Math.max(1000, Number(cfg.durationMs) || (25 * 60 * 1000));
+    const rem = computeChronoRemainingMs(cfg);
+    return Math.max(0, Math.min(100, (rem / dur) * 100));
+  }
+  function startChronoTimer(cfg, ms) {
+    cfg.mode = 'timer';
+    cfg.durationMs = ms;
+    cfg.remainMs = ms;
+    cfg.endAt = Date.now() + ms;
+    cfg.running = true;
+    cfg._notifiedDone = false;
+  }
+  function toggleChronoRun(cfg) {
+    if (cfg.mode === 'stopwatch') {
+      if (cfg.running) {
+        cfg.swElapsed = (Number(cfg.swElapsed) || 0) + Math.max(0, Date.now() - (cfg.swStartAt || Date.now()));
+        cfg.running = false;
+        cfg.swStartAt = 0;
+      } else {
+        cfg.swStartAt = Date.now();
+        cfg.running = true;
+      }
+      return;
+    }
+    if (cfg.running) {
+      cfg.remainMs = computeChronoRemainingMs(cfg);
+      cfg.running = false;
+      cfg.endAt = 0;
+    } else {
+      const rem = Number(cfg.remainMs) > 0 ? Number(cfg.remainMs) : (Number(cfg.durationMs) || 25 * 60 * 1000);
+      cfg.endAt = Date.now() + rem;
+      cfg.running = true;
+      cfg._notifiedDone = false;
+    }
+  }
+  function toggleChronoStopwatch(cfg) {
+    if (cfg.mode !== 'stopwatch') {
+      cfg.mode = 'stopwatch';
+      cfg.swElapsed = 0;
+      cfg.swStartAt = Date.now();
+      cfg.running = true;
+    } else {
+      toggleChronoRun(cfg);
+    }
+  }
+  function updateChronoNodesInPlace() {
+    const readouts = document.querySelectorAll('[data-chrono-readout]');
+    if (!readouts.length) return;
+    readouts.forEach(el => {
+      const nid = el.dataset.chronoReadout;
+      const node = findLeafByIdAllBoards(nid);
+      if (!node || !node.config) return;
+      const cfg = node.config;
+      if (cfg.mode !== 'stopwatch' && cfg.running && cfg.endAt && Date.now() >= cfg.endAt) {
+        cfg.running = false;
+        cfg.remainMs = 0;
+        cfg.endAt = 0;
+        if (!cfg._notifiedDone) {
+          cfg._notifiedDone = true;
+          playSfx('musica', 4);
+          if (navigator.vibrate) { try { navigator.vibrate([35, 60, 35]); } catch (_) {} }
+          showToast('航海計：計測が完了しました');
+          saveState();
+        }
+      }
+      el.textContent = formatChronoDisplay(cfg);
+      const fill = document.querySelector(`[data-chrono-fill="${nid}"]`);
+      if (fill) fill.style.width = `${computeChronoProgressPct(cfg).toFixed(1)}%`;
+    });
+  }
+  function findLeafByIdAllBoards(leafId) {
+    if (!leafId) return null;
+    const walk = (n) => {
+      if (!n) return null;
+      if (!n.dir) return n.id === leafId ? n : null;
+      return walk(n.a) || walk(n.b);
+    };
+    const keys = Object.keys(state.layouts || {});
+    for (let i = 0; i < keys.length; i++) {
+      const hit = walk(state.layouts[keys[i]]);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  // --- Dispatch & Postal Dispatch helpers ---
+  function getFilteredDispatchItems(cfg) {
+    const list = Array.isArray(androidNotifications) ? androidNotifications : [];
+    const allow = String(cfg.allowFilter || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+    const urgent = String(cfg.urgentFilter || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+    const matchTerms = (it, terms) => terms.some(t => (it.appName || '').toLowerCase().includes(t) || (it.pkg || '').toLowerCase().includes(t));
+
+    let filtered = allow.length ? list.filter(it => matchTerms(it, allow)) : list.slice();
+    if (!cfg.postalMode) return { visible: filtered.slice(0, 4), heldCount: 0 };
+
+    const hours = String(cfg.postalHours || '12,18,22').split(',').map(x => Number(x.trim())).filter(h => !Number.isNaN(h) && h >= 0 && h <= 23).sort((a, b) => a - b);
+    const now = new Date();
+    let lastSlotMs = Number(cfg.lastDeliveredAt) || 0;
+    hours.forEach(h => {
+      const slot = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, 0, 0, 0).getTime();
+      if (slot <= now.getTime() && slot > lastSlotMs) lastSlotMs = slot;
+    });
+    const visible = [];
+    let heldCount = 0;
+    filtered.forEach(it => {
+      const isUrgent = urgent.length && matchTerms(it, urgent);
+      if (isUrgent || (Number(it.timeMs) || 0) <= lastSlotMs) visible.push(it);
+      else heldCount++;
+    });
+    return { visible: visible.slice(0, 4), heldCount };
+  }
+  function renderDispatchContentInto(wrap, node, isMicro) {
+    const cfg = node.config || {};
+    wrap.innerHTML = '';
+    const { visible, heldCount } = getFilteredDispatchItems(cfg);
+    if (cfg.postalMode && !isMicro) {
+      const bar = document.createElement('div');
+      bar.className = 'disp-postal-bar';
+      bar.innerHTML = `<span>保留 ${heldCount}件 (${escapeHtml(cfg.postalHours || '12,18,22')}時配達)</span>`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'disp-postal-btn';
+      btn.textContent = '今すぐ配達';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        cfg.lastDeliveredAt = Date.now();
+        saveState();
+        renderDispatchContentInto(wrap, node, isMicro);
+        playSfx('snap');
+      });
+      bar.appendChild(btn);
+      wrap.appendChild(bar);
+    }
+    if (!visible.length) {
+      const empty = document.createElement('div');
+      empty.className = 'disp-empty';
+      empty.innerHTML = HAS_ANDROID_BRIDGE
+        ? `<span>${heldCount > 0 ? `通常通知 ${heldCount}件は次回配達まで保留中` : '新着電信なし（静穏）'}</span>`
+        : `<span>Android通知連携時に最新電信を表示</span>`;
+      wrap.appendChild(empty);
+      return;
+    }
+    visible.forEach(it => {
+      const row = document.createElement('div');
+      row.className = 'disp-row';
+      const dt = new Date(it.timeMs || Date.now());
+      const tm = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+      const body = [it.title, it.text].filter(Boolean).join(' — ');
+      row.innerHTML = `<div class="disp-row-top"><span class="disp-app">${escapeHtml(it.appName || 'WIRE')}</span><span class="disp-time">${tm}</span></div><div class="disp-line">${escapeHtml(body || '通知あり')}</div>`;
+      row.addEventListener('click', (e) => {
+        if (state.isEditMode) return;
+        e.stopPropagation();
+        if (it.pkg) launchNativeOrUrl('', it.appName || 'APP', it.pkg);
+        playSfx('tap');
+      });
+      wrap.appendChild(row);
+    });
+  }
+  function refreshDispatchWidgetsInPlace() {
+    document.querySelectorAll('[data-dispatch-node-id]').forEach(wrap => {
+      const node = findLeafByIdAllBoards(wrap.dataset.dispatchNodeId);
+      if (node) renderDispatchContentInto(wrap, node, false);
+    });
+  }
+
+  // --- Gauge / Telemetry helpers ---
+  function renderGaugeContentInto(wrap) {
+    const t = androidTelemetry || { battery: -1, charging: false, network: navigator.onLine ? 'ONLINE' : 'OFFLINE', storageFreeGb: 0, storageTotalGb: 0, storagePct: 0 };
+    const batPct = t.battery >= 0 ? t.battery : 100;
+    const batLbl = t.battery >= 0 ? `${t.battery}%${t.charging ? ' CHG' : ''}` : 'N/A';
+    const stPct = Math.max(0, Math.min(100, Number(t.storagePct) || 0));
+    const stLbl = t.storageTotalGb > 0 ? `${t.storageFreeGb}GB FREE (${stPct}%)` : 'LOCAL';
+    const netPct = t.network === 'WI-FI' ? 100 : (t.network === 'CELLULAR' ? 72 : (t.network === 'ONLINE' ? 85 : 0));
+    wrap.innerHTML = `
+      <div class="gauge-row">
+        <div class="gauge-head"><span>BATTERY</span><span class="gauge-val">${escapeHtml(batLbl)}</span></div>
+        <div class="gauge-track"><div class="gauge-fill" style="width:${batPct}%"></div><span class="gauge-needle" style="left:${batPct}%"></span></div>
+      </div>
+      <div class="gauge-row">
+        <div class="gauge-head"><span>SIGNAL</span><span class="gauge-val">${escapeHtml(t.network || 'OFFLINE')}</span></div>
+        <div class="gauge-track"><div class="gauge-fill" style="width:${netPct}%"></div><span class="gauge-needle" style="left:${netPct}%"></span></div>
+      </div>
+      <div class="gauge-row">
+        <div class="gauge-head"><span>STORAGE</span><span class="gauge-val">${escapeHtml(stLbl)}</span></div>
+        <div class="gauge-track"><div class="gauge-fill" style="width:${stPct}%"></div><span class="gauge-needle" style="left:${stPct}%"></span></div>
+      </div>
+    `;
+  }
+  function refreshGaugeWidgetsInPlace() {
+    document.querySelectorAll('[data-gauge-node-id]').forEach(wrap => renderGaugeContentInto(wrap));
+  }
