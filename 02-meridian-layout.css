@@ -3037,6 +3037,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 0.06em;
@@ -3087,23 +3088,36 @@
   background: var(--ink);
   transition: width 180ms ease;
 }
+.agent-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+.agent-scroll-body::-webkit-scrollbar { width: 3px; }
+.agent-scroll-body::-webkit-scrollbar-thumb { background: var(--rule-strong); }
 .agent-headline {
   font-size: 10.5px;
-  line-height: 1.38;
-  opacity: 0.88;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  line-height: 1.42;
+  opacity: 0.9;
+  flex-shrink: 0;
+  white-space: normal;
+  word-break: break-word;
   border-bottom: 1px dotted var(--rule, var(--ink));
-  padding-bottom: 4px;
+  padding-bottom: 5px;
 }
 .agent-task-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  min-height: 0;
-  overflow: hidden;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 .agent-task-row {
   display: flex;
@@ -3565,4 +3579,31 @@
     flex-direction: row;
     gap: 5px;
   }
+}
+
+/* =========================================================
+   v70: 60FPS CONTAINMENT & COMPOSITOR SCROLL POLISH
+   ========================================================= */
+.mod-leaf {
+  contain: layout style;
+}
+#boardNeighbor.is-scrubbing {
+  transition: none !important;
+  will-change: transform;
+}
+.art-body, .disp-wrap, .tally-list, .tt-list {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+}
+.agent-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  min-height: 20px;
+}
+.agent-open-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }

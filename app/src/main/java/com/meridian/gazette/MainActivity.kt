@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.view.View
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.ServiceWorkerClient
@@ -193,6 +194,8 @@ class MainActivity : AppCompatActivity() {
             setSupportMultipleWindows(false)
         }
 
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        webView.overScrollMode = View.OVER_SCROLL_NEVER
         webView.addJavascriptInterface(bridge, "AndroidBridge")
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -313,7 +316,7 @@ class MainActivity : AppCompatActivity() {
             })
         } catch (_: Throwable) {}
         val bootPrefs = getSharedPreferences("meridian_boot", Context.MODE_PRIVATE)
-        val cacheEpoch = 69
+        val cacheEpoch = 70
         if (bootPrefs.getInt("cache_epoch", 0) != cacheEpoch) {
             webView.clearCache(true)
             bootPrefs.edit().putInt("cache_epoch", cacheEpoch).apply()

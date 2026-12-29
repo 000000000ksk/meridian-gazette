@@ -407,7 +407,7 @@
     return Math.max(0, pos);
   }
   function syncPhonographProgressBars() {
-    if (document.hidden || _phonoSeeking) return;
+    if (document.hidden || _phonoSeeking || isSwipeSettling || (bGesture && bGesture.axis === 'x') || (mGesture && mGesture.axis === 'x')) return;
     if (!androidMediaState.active || !androidMediaState.durationMs) return;
     const pos = getCurrentMediaPositionMs(androidMediaState);
     const pct = Math.max(0, Math.min(100, (pos / androidMediaState.durationMs) * 100));
@@ -1144,7 +1144,7 @@
     }
 
     if (node.type === 'agent') {
-      if (typeof renderAgentPlate === 'function') renderAgentPlate(leafEl, node, isMicro);
+      if (typeof renderAgentPlate === 'function') renderAgentPlate(leafEl, node, isMicro, w);
       return;
     }
 
@@ -1690,7 +1690,7 @@
 
   // v43: Zero-Rebuild Folio DOM Cache (instant 60fps page switches + live neighbor swipe)
   const folioDomCache = new Map();
-  const FOLIO_CACHE_MAX = 3;
+  const FOLIO_CACHE_MAX = 5;
   let folioCacheRev = 1;
   let activeFolioEntry = null;
   let prewarmTimer = null;
@@ -1752,7 +1752,7 @@
 
   function savePageScroll(pageEl) {
     if (!pageEl) return;
-    pageEl.querySelectorAll('.shelf-scroll, .art-body').forEach(el => {
+    pageEl.querySelectorAll('.shelf-scroll, .art-body, .agent-scroll-body').forEach(el => {
       el._savedScrollTop = el.scrollTop;
     });
     pageEl.querySelectorAll('video.photo-video').forEach(v => { try { v.pause(); } catch (_) {} });
@@ -1760,7 +1760,7 @@
 
   function restorePageScroll(pageEl) {
     if (!pageEl) return;
-    pageEl.querySelectorAll('.shelf-scroll, .art-body').forEach(el => {
+    pageEl.querySelectorAll('.shelf-scroll, .art-body, .agent-scroll-body').forEach(el => {
       if (typeof el._savedScrollTop === 'number' && el._savedScrollTop > 0) {
         el.scrollTop = el._savedScrollTop;
       }
@@ -1992,42 +1992,55 @@
   function scheduleNeighborPrewarm() {
     if (prewarmTimer) clearTimeout(prewarmTimer);
     if (state.isEditMode || state.isAnimating) return;
+    const runIdle = (fn) => {
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(() => fn(), { timeout: 220 });
+      } else {
+        fn();
+      }
+    };
     prewarmTimer = setTimeout(() => {
       prewarmTimer = null;
-      if (document.hidden || state.isEditMode || state.isAnimating || bGesture || mGesture || isSwipeSettling) return;
-      const rect = boardWrap.getBoundingClientRect();
-      const W = Math.max(240, rect.width), H = Math.max(240, rect.height);
-      const targets = [];
-      const nextT = getSwipeTarget(1);
-      const prevT = getSwipeTarget(-1);
-      if (nextT) targets.push(nextT);
-      if (prevT) targets.push(prevT);
-      const warmOne = (i) => {
-        if (i >= targets.length || document.hidden || state.isEditMode || bGesture || mGesture || isSwipeSettling) return;
-        const t = targets[i];
-        const key = boardKeyFor(t.depth, t.stack);
-        const cached = folioDomCache.get(key);
-        if (!cached || cached.rev !== folioCacheRev || cached.w !== Math.round(W) || cached.h !== Math.round(H)) {
-          const built = buildFolioEntry(t.depth, t.stack, W, H, false);
-          if (built.weathers.length) {
-            built.weathers.forEach(item => drawWeatherCurve(item.canvas, item.seed, null, item.hpa));
-            built.weathersDrawn = true;
+      runIdle(() => {
+        if (document.hidden || state.isEditMode || state.isAnimating || bGesture || mGesture || isSwipeSettling) return;
+        const rect = boardWrap.getBoundingClientRect();
+        const W = Math.max(240, rect.width), H = Math.max(240, rect.height);
+        const targets = [];
+        const nextT = getSwipeTarget(1);
+        const prevT = getSwipeTarget(-1);
+        if (nextT) targets.push(nextT);
+        if (prevT) targets.push(prevT);
+        const warmOne = (i) => {
+          if (i >= targets.length || document.hidden || state.isEditMode || bGesture || mGesture || isSwipeSettling) return;
+          const t = targets[i];
+          const key = boardKeyFor(t.depth, t.stack);
+          const cached = folioDomCache.get(key);
+          if (!cached || cached.rev !== folioCacheRev || cached.w !== Math.round(W) || cached.h !== Math.round(H)) {
+            const built = buildFolioEntry(t.depth, t.stack, W, H, false);
+            if (built.weathers.length) {
+              built.weathers.forEach(item => drawWeatherCurve(item.canvas, item.seed, null, item.hpa));
+              built.weathersDrawn = true;
+            }
           }
-        }
-        if (i + 1 < targets.length) {
-          prewarmTimer = setTimeout(() => warmOne(i + 1), 160);
-        }
-      };
-      warmOne(0);
-    }, 380);
+          if (i + 1 < targets.length) {
+            prewarmTimer = setTimeout(() => runIdle(() => warmOne(i + 1)), 90);
+          }
+        };
+        warmOne(0);
+      });
+    }, 160);
   }
 
   function activateFolioEntry(entry, fromCache = false) {
     if (activeFolioEntry && activeFolioEntry.el && activeFolioEntry !== entry) {
       savePageScroll(activeFolioEntry.el);
     }
-    boardEl.innerHTML = '';
-    boardEl.appendChild(entry.el);
+    if (typeof boardEl.replaceChildren === 'function') {
+      boardEl.replaceChildren(entry.el);
+    } else {
+      boardEl.innerHTML = '';
+      boardEl.appendChild(entry.el);
+    }
     activeFolioEntry = entry;
     liveCanvases.clocks = entry.clocks;
     liveCanvases.weathers = entry.weathers;
@@ -2044,7 +2057,6 @@
       if (entry.el.querySelector('[data-leaf-type="phonograph"]')) refreshPhonographWidgetsInPlace();
       if (entry.clocks.length || entry.el.querySelector('[data-live-clock]')) updateLiveClocks();
     }
-    updateHeaderUi();
     const _vd = document.getElementById('valDensity');
     if (_vd) _vd.textContent = `${getBoardDensity()} Plates`;
     updateHeaderUi();
@@ -3731,7 +3743,7 @@
       }
     }
     resetBoardDragVisual(true);
-    const insideScroll = startTarget && startTarget.closest && startTarget.closest('.shelf-scroll, .art-body, .disp-wrap, .tally-list, .tt-list');
+    const insideScroll = startTarget && startTarget.closest && startTarget.closest('.shelf-scroll, .art-body, .disp-wrap, .tally-list, .tt-list, .agent-scroll-body');
     if (!insideScroll && ay > ax * 1.25 && ay > 54 && dt < 520) {
       if (dy < 0) openIndexSheet();
       else if (typeof openConcordance === 'function') openConcordance();

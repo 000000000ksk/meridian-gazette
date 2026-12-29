@@ -9,6 +9,37 @@
 
 let _agentViewerFocusId = null;
 
+const AGENT_SYNC_SVG = '<svg class="meridian-ico" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.4-3.5"/><polyline points="13 2.5 13 5.5 10 5.5"/></svg>';
+const AGENT_OPEN_SVG = '<svg class="meridian-ico" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" aria-hidden="true"><line x1="4" y1="12" x2="12" y2="4"/><polyline points="6.5 4 12 4 12 9.5"/></svg>';
+
+function normalizeAgentFeedUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  // Google Drive file share -> direct download
+  let m = /^https?:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i.exec(s);
+  if (m) return `https://drive.google.com/uc?export=download&id=${m[1]}`;
+  m = /^https?:\/\/drive\.google\.com\/open\?(?:[^#]*&)?id=([a-zA-Z0-9_-]+)/i.exec(s);
+  if (m) return `https://drive.google.com/uc?export=download&id=${m[1]}`;
+  // Google Docs share -> plain text export
+  m = /^https?:\/\/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/i.exec(s);
+  if (m && !/\/export/i.test(s)) return `https://docs.google.com/document/d/${m[1]}/export?format=txt`;
+  // GitHub Gist web page -> raw
+  m = /^https?:\/\/gist\.github\.com\/([^\/?#]+)\/([a-f0-9]+)(?:\/?(?:#.*)?)?$/i.exec(s);
+  if (m) return `https://gist.githubusercontent.com/${m[1]}/${m[2]}/raw`;
+  // GitHub blob page -> raw.githubusercontent.com
+  m = /^https?:\/\/github\.com\/([^\/?#]+)\/([^\/?#]+)\/blob\/(.+)$/i.exec(s);
+  if (m) return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}`;
+  return s;
+}
+
+function isLikelyHtmlDocument(txt) {
+  const head = String(txt || '').trim().slice(0, 600);
+  if (!head) return false;
+  if (/^<!doctype\s+html/i.test(head) || /^<html/i.test(head)) return true;
+  if (/_DRIVE_VIEWER_ctiming|<head[\s>]|<meta\s+name="google"|accounts\.google\.com\/ServiceLogin/i.test(head)) return true;
+  return false;
+}
+
 function createDefaultAgentWire() {
   return {
     agentName: 'MUSE',
@@ -194,6 +225,9 @@ function parseAgentJsonObject(obj) {
 function ingestAgentText(rawText, sourceTitle = '') {
   const txt = String(rawText || '').trim();
   if (!txt) return { ok: false, reason: 'empty' };
+  if (isLikelyHtmlDocument(txt)) {
+    return { ok: false, reason: 'html' };
+  }
   const aw = ensureAgentWireState();
 
   // 1. Try JSON payload (also supports ```json ... ``` fenced blocks)
@@ -304,6 +338,16 @@ function deleteAgentTask(taskId) {
   refreshAgentSurface();
 }
 
+function clearAllAgentTasks() {
+  const aw = ensureAgentWireState();
+  aw.tasks = [];
+  aw.headline = '';
+  aw.status = 'STANDBY';
+  aw.progressPct = 0;
+  saveState();
+  refreshAgentSurface();
+}
+
 function refreshAgentSurface() {
   try {
     if (typeof renderBoard === 'function') renderBoard(false, { currentOnly: true });
@@ -314,19 +358,26 @@ function refreshAgentSurface() {
 let _agentSyncInFlight = false;
 async function syncAgentWireFeed(manual = false) {
   const aw = ensureAgentWireState();
-  const url = (aw.feedUrl || '').trim();
-  if (!url) {
+  const rawUrl = (aw.feedUrl || '').trim();
+  if (!rawUrl) {
     if (manual && typeof showToast === 'function') showToast('同期URL（JSON / Gist）を枠設定またはビューアーで入力してください');
     return false;
+  }
+  const url = normalizeAgentFeedUrl(rawUrl);
+  if (url !== rawUrl) {
+    aw.feedUrl = url;
+    saveState();
   }
   if (_agentSyncInFlight) return false;
   _agentSyncInFlight = true;
   try {
     let raw = '';
-    if (typeof HAS_ANDROID_BRIDGE !== 'undefined' && HAS_ANDROID_BRIDGE && window.AndroidBridge && typeof window.AndroidBridge.fetchUrl === 'function') {
+    if (typeof nativeFetchTextAsync === 'function' && typeof HAS_ANDROID_BRIDGE !== 'undefined' && HAS_ANDROID_BRIDGE) {
+      raw = await nativeFetchTextAsync(url);
+    } else if (typeof HAS_ANDROID_BRIDGE !== 'undefined' && HAS_ANDROID_BRIDGE && window.AndroidBridge && typeof window.AndroidBridge.fetchUrlText === 'function') {
       raw = await new Promise((resolve) => {
         setTimeout(() => {
-          try { resolve(window.AndroidBridge.fetchUrl(url) || ''); } catch (_) { resolve(''); }
+          try { resolve(window.AndroidBridge.fetchUrlText(url) || ''); } catch (_) { resolve(''); }
         }, 0);
       });
     } else {
@@ -341,6 +392,12 @@ async function syncAgentWireFeed(manual = false) {
     if (r.ok) {
       if (manual && typeof showToast === 'function') showToast(`${aw.agentName} の最新報告を同期しました`);
       return true;
+    }
+    if (r.reason === 'html') {
+      appendAgentLog('HTMLページ受信のため取込を中止', 'alert');
+      saveState();
+      if (manual && typeof showToast === 'function') showToast('JSONではなくHTMLページが返りました。共有URLや公開設定を確認してください');
+      return false;
     }
     return false;
   } catch (_) {
@@ -378,25 +435,28 @@ function openAgentReportViewer(originEl, node, focusId = null) {
   }
 }
 
-function renderAgentPlate(leafEl, node, isMicro) {
+function renderAgentPlate(leafEl, node, isMicro, w = 260) {
   const aw = ensureAgentWireState();
   const cfg = node.config || {};
   const agentTitle = (cfg.agentName || aw.agentName || 'MUSE').trim();
   const doneCnt = aw.tasks.filter(t => t.status === 'done' || t.done).length;
   const totalCnt = aw.tasks.length;
   const pct = computeAgentProgress(aw);
+  const isNarrow = Number.isFinite(w) && w < 170;
 
   if (!isMicro) {
     const head = document.createElement('div');
     head.className = 'mod-head';
-    head.innerHTML = `<span class="mod-kicker is-banner">AGENT WIRE · ${escapeHtml(agentTitle)}</span><span class="mod-folio-tag">${totalCnt ? `${doneCnt}/${totalCnt} · ${pct}%` : `${pct}%`}</span>`;
+    const kickerTxt = isNarrow ? `AGENT · ${agentTitle.slice(0, 6)}` : `AGENT WIRE · ${agentTitle}`;
+    const tagTxt = isNarrow ? `${pct}%` : (totalCnt ? `${doneCnt}/${totalCnt} · ${pct}%` : `${pct}%`);
+    head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(kickerTxt)}</span><span class="mod-folio-tag">${escapeHtml(tagTxt)}</span>`;
     leafEl.appendChild(head);
   }
 
   const wrap = document.createElement('div');
   wrap.className = 'agent-wrap';
 
-  // Status + Sync bar
+  // Status + Sync bar (pinned at top)
   const topRow = document.createElement('div');
   topRow.className = 'agent-top-row';
   const statusPill = document.createElement('span');
@@ -413,8 +473,9 @@ function renderAgentPlate(leafEl, node, isMicro) {
     const syncBtn = document.createElement('button');
     syncBtn.type = 'button';
     syncBtn.className = 'agent-mini-btn';
-    syncBtn.textContent = '↻';
+    syncBtn.innerHTML = AGENT_SYNC_SVG;
     syncBtn.title = '今すぐ同期';
+    syncBtn.setAttribute('aria-label', '今すぐ同期');
     syncBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (state.isEditMode) return;
@@ -425,7 +486,7 @@ function renderAgentPlate(leafEl, node, isMicro) {
   }
   wrap.appendChild(topRow);
 
-  // 1-bit ink progress bar
+  // 1-bit ink progress bar (pinned at top)
   const meterTrack = document.createElement('div');
   meterTrack.className = 'agent-meter-track';
   const meterFill = document.createElement('div');
@@ -434,25 +495,27 @@ function renderAgentPlate(leafEl, node, isMicro) {
   meterTrack.appendChild(meterFill);
   wrap.appendChild(meterTrack);
 
-  // Headline
+  // v70: Scrollable body so full headline and ALL reports render without top/bottom clipping
+  const scrollBody = document.createElement('div');
+  scrollBody.className = 'agent-scroll-body';
+
   if (aw.headline && !isMicro) {
     const hl = document.createElement('div');
     hl.className = 'agent-headline';
     hl.textContent = aw.headline;
-    wrap.appendChild(hl);
+    scrollBody.appendChild(hl);
   }
 
-  // Report list (Read-only AI status + actual excerpt text; tap to open full text!)
   const list = document.createElement('div');
   list.className = 'agent-task-list';
-  const maxShow = isMicro ? 2 : 4;
   if (!aw.tasks.length) {
     const empty = document.createElement('div');
     empty.className = 'agent-empty';
     empty.textContent = 'タップしてAI報告・同期設定を開く';
     list.appendChild(empty);
   } else {
-    aw.tasks.slice(0, maxShow).forEach(t => {
+    const itemsToShow = isMicro ? aw.tasks.slice(0, 3) : aw.tasks;
+    itemsToShow.forEach(t => {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'agent-report-row is-st-' + (t.status || 'pending');
@@ -462,7 +525,7 @@ function renderAgentPlate(leafEl, node, isMicro) {
           <span class="agent-st-badge is-st-${escapeAttr(t.status || 'pending')}">${escapeHtml(agentItemStatusLabel(t.status))}</span>
           <span class="agent-task-title">${escapeHtml(t.title)}</span>
           ${t.time ? `<span class="agent-task-time">${escapeHtml(t.time)}</span>` : ''}
-          <span class="agent-open-chev">↗</span>
+          <span class="agent-open-chev">${AGENT_OPEN_SVG}</span>
         </div>
         ${(!isMicro && excerpt) ? `<div class="agent-report-excerpt">${escapeHtml(excerpt)}</div>` : ''}`;
       row.addEventListener('click', (e) => {
@@ -473,14 +536,9 @@ function renderAgentPlate(leafEl, node, isMicro) {
       });
       list.appendChild(row);
     });
-    if (aw.tasks.length > maxShow) {
-      const more = document.createElement('div');
-      more.className = 'agent-more-hint';
-      more.textContent = `他 ${aw.tasks.length - maxShow} 件の報告 — タップで全件閲覧`;
-      list.appendChild(more);
-    }
   }
-  wrap.appendChild(list);
+  scrollBody.appendChild(list);
+  wrap.appendChild(scrollBody);
 
   // Tap background to open full-screen hub
   wrap.addEventListener('click', () => {
@@ -561,9 +619,12 @@ function renderAgentViewerBody(box, node) {
           <span style="margin-left:auto;font-family:var(--font-mono);font-size:11px">${doneCnt}/${aw.tasks.length} (${pct}%) · ${escapeHtml(formatAgentRelativeTime(aw.lastSync))}</span>
         </div>
         <div class="agent-meter-track" style="height:8px;margin:8px 0"><div class="agent-meter-fill" style="width:${pct}%"></div></div>
-        ${aw.headline ? `<div class="agent-headline" style="-webkit-line-clamp:3;margin-bottom:10px">${escapeHtml(aw.headline)}</div>` : ''}
+        ${aw.headline ? `<div class="agent-headline" style="margin-bottom:10px">${escapeHtml(aw.headline)}</div>` : ''}
 
-        <div class="ctrl-label" style="margin-bottom:5px">受信済みの報告・日課（タップして全文を読む）</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px">
+          <div class="ctrl-label" style="margin:0">受信済みの報告・日課（タップして全文）</div>
+          ${aw.tasks.length ? `<button class="action-btn" id="agClearAllBtn" type="button" style="padding:3px 8px;font-size:10px;white-space:nowrap">全件クリア</button>` : ''}
+        </div>
         <div id="agViewerList" class="agent-task-list" style="margin-bottom:14px"></div>
 
         <div class="ctrl-label" style="margin-bottom:4px">AI出力・JSON・Markdown テキストの手動取込</div>
@@ -626,6 +687,12 @@ function renderAgentViewerBody(box, node) {
         showToast('クリップボードが空か取得できませんでした');
       }
     });
+    box.querySelector('#agClearAllBtn')?.addEventListener('click', () => {
+      playSfx('snap');
+      clearAllAgentTasks();
+      showToast('エージェント報告をすべてクリアしました');
+      render();
+    });
     box.querySelector('#agIngestBtn')?.addEventListener('click', () => {
       if (!ingestBox || !ingestBox.value.trim()) return;
       const r = ingestAgentText(ingestBox.value);
@@ -633,17 +700,21 @@ function renderAgentViewerBody(box, node) {
         playSfx('snap');
         showToast('エージェント報告を取り込みました');
         render();
+      } else if (r.reason === 'html') {
+        showToast('HTMLページのため取り込めませんでした。JSONまたは本文テキストを貼り付けてください');
       }
     });
 
     const urlInp = box.querySelector('#agFeedUrlInput');
     urlInp?.addEventListener('change', () => {
-      aw.feedUrl = urlInp.value.trim();
+      aw.feedUrl = normalizeAgentFeedUrl(urlInp.value.trim());
+      urlInp.value = aw.feedUrl;
       saveState();
     });
     box.querySelector('#agSyncNowBtn')?.addEventListener('click', async () => {
       if (urlInp) {
-        aw.feedUrl = urlInp.value.trim();
+        aw.feedUrl = normalizeAgentFeedUrl(urlInp.value.trim());
+        urlInp.value = aw.feedUrl;
         saveState();
       }
       playSfx('snap');
@@ -671,6 +742,12 @@ function renderAgentInspector(box, cfg) {
     cfg.agentName = v;
     aw.agentName = v;
     applyAndRefresh(true);
+  });
+  box.querySelector('#mfAgUrl')?.addEventListener('change', (e) => {
+    const norm = normalizeAgentFeedUrl(e.target.value.trim());
+    e.target.value = norm;
+    aw.feedUrl = norm;
+    saveState();
   });
   box.querySelector('#mfAgUrl')?.addEventListener('input', (e) => {
     aw.feedUrl = e.target.value.trim();
