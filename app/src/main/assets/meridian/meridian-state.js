@@ -773,9 +773,87 @@
   // GOLDEN RATIO MACRO PLATES + BSP TREE
   // =========================================================
   function computeGoldenPlates(W, H, totalCount, coreMode = 'auto', coreRatio = null) {
+    const cuts = Math.max(1, totalCount - 1);
+
+    // v69: Landscape 2-page broadsheet spread (Left Page + Center Fold Gutter + Right Page)
+    if (W >= 600 && W > H * 1.18 && cuts >= 2) {
+      const gutter = 10;
+      const leftW = Math.floor((W - gutter) / 2);
+      const rightX = leftW + gutter;
+      const rightW = W - rightX;
+      const leftCount = Math.ceil(cuts / 2);
+      const rightPlatesCount = cuts - leftCount;
+      const rects = [];
+
+      const subdivideRegion = (rx, ry, rw, rh, count, startIdx, withCore) => {
+        let cx = rx, cy = ry, cw = rw, ch = rh;
+        let lastVert = false;
+        let lastSpan = cw;
+        for (let i = 0; i < count; i++) {
+          const isLastPlate = (i === count - 1);
+          if (isLastPlate && !withCore) {
+            rects.push({ x: cx, y: cy, w: cw, h: ch, isCore: false, idx: startIdx + i });
+            return;
+          }
+          const splitVert = cw >= ch * 1.08;
+          const minRem = isLastPlate ? (coreMode === 'mini' ? 46 : 54) : 96;
+          if (splitVert) {
+            lastVert = true; lastSpan = cw;
+            let takeW = isLastPlate && withCore ? cw / PHI : cw / PHI;
+            if (isLastPlate && withCore) {
+              if (typeof coreRatio === 'number' && Number.isFinite(coreRatio)) {
+                const coreW = Math.max(46, Math.min(cw * 0.58, cw * coreRatio));
+                takeW = Math.max(64, cw - coreW);
+              } else if (coreMode === 'mini') {
+                const coreW = Math.max(46, Math.min(72, cw * 0.24));
+                takeW = Math.max(cw * 0.55, cw - coreW);
+              } else {
+                const maxCoreW = Math.max(72, Math.min(112, cw * 0.30));
+                if (cw - takeW > maxCoreW) takeW = cw - maxCoreW;
+              }
+            }
+            if (cw - takeW < minRem) takeW = Math.max(cw * 0.40, cw - minRem);
+            rects.push({ x: cx, y: cy, w: takeW, h: ch, isCore: false, idx: startIdx + i });
+            cx += takeW; cw -= takeW;
+          } else {
+            lastVert = false; lastSpan = ch;
+            let takeH = ch / PHI;
+            if (isLastPlate && withCore) {
+              if (typeof coreRatio === 'number' && Number.isFinite(coreRatio)) {
+                const coreH = Math.max(44, Math.min(ch * 0.58, ch * coreRatio));
+                takeH = Math.max(60, ch - coreH);
+              } else if (coreMode === 'mini') {
+                const coreH = Math.max(44, Math.min(64, ch * 0.22));
+                takeH = Math.max(ch * 0.55, ch - coreH);
+              } else {
+                const maxCoreH = Math.max(68, Math.min(104, ch * 0.28));
+                if (ch - takeH > maxCoreH) takeH = ch - maxCoreH;
+              }
+            }
+            if (ch - takeH < minRem) takeH = Math.max(ch * 0.40, ch - minRem);
+            rects.push({ x: cx, y: cy, w: cw, h: takeH, isCore: false, idx: startIdx + i });
+            cy += takeH; ch -= takeH;
+          }
+        }
+        if (withCore) {
+          rects.push({ x: cx, y: cy, w: cw, h: ch, isCore: true, idx: cuts, coreSplitVert: lastVert, coreSpan: lastSpan });
+        }
+      };
+
+      subdivideRegion(0, 0, leftW, H, leftCount, 0, false);
+      if (rightPlatesCount > 0) {
+        subdivideRegion(rightX, 0, rightW, H, rightPlatesCount, leftCount, coreMode !== 'hidden');
+      } else if (coreMode !== 'hidden') {
+        rects.push({ x: rightX, y: 0, w: rightW, h: H, isCore: true, idx: cuts, coreSplitVert: true, coreSpan: rightW });
+      }
+      rects.isSpread = true;
+      rects.gutterX = leftW;
+      rects.gutterW = gutter;
+      return rects;
+    }
+
     const rects = [];
     let x = 0, y = 0, w = W, h = H;
-    const cuts = Math.max(1, totalCount - 1);
     let lastSplitVert = false;
     let lastSpan = W;
     for (let i = 0; i < cuts; i++) {

@@ -11,8 +11,8 @@ android {
         applicationId = "com.meridian.gazette"
         minSdk = 26
         targetSdk = 34
-        versionCode = 68
-        versionName = "68.0"
+        versionCode = 69
+        versionName = "69.0"
     }
 
     val fixedKeystore = file("meridian-signing.jks")

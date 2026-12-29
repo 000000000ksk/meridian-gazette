@@ -465,13 +465,28 @@
     prog.addEventListener('click', (e) => e.stopPropagation());
   }
 
+  // v69: Unified 1.35px woodcut/copperplate SVG icons & editorial helpers
+  const PHONO_PREV_SVG = '<svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" aria-hidden="true"><line x1="3.5" y1="3.5" x2="3.5" y2="12.5"/><polygon points="12.5,3.5 6,8 12.5,12.5" fill="currentColor"/></svg>';
+  const PHONO_NEXT_SVG = '<svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" aria-hidden="true"><line x1="12.5" y1="3.5" x2="12.5" y2="12.5"/><polygon points="3.5,3.5 10,8 3.5,12.5" fill="currentColor"/></svg>';
+  const PHONO_PLAY_SVG = '<svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" aria-hidden="true"><polygon points="4.5,3 13,8 4.5,13" fill="currentColor"/></svg>';
+  const PHONO_PAUSE_SVG = '<svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" aria-hidden="true"><line x1="5.5" y1="3.5" x2="5.5" y2="12.5"/><line x1="10.5" y1="3.5" x2="10.5" y2="12.5"/></svg>';
+  const PHONO_DISC_PLACEHOLDER_SVG = '<svg width="34" height="34" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><circle cx="18" cy="18" r="14"/><circle cx="18" cy="18" r="10" stroke-dasharray="2.5 2"/><circle cx="18" cy="18" r="6" stroke-dasharray="1.8 2"/><circle cx="18" cy="18" r="2.2" fill="currentColor"/><line x1="29" y1="7" x2="21.5" y2="15.5"/><circle cx="29" cy="7" r="1.4" fill="currentColor"/></svg>';
+  const ALMANAC_CAL_SVG = '<svg class="meridian-ico" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" aria-hidden="true"><rect x="2.2" y="3.5" width="11.6" height="10.3"/><line x1="2.2" y1="6.8" x2="13.8" y2="6.8"/><line x1="5.4" y1="1.8" x2="5.4" y2="4.2"/><line x1="10.6" y1="1.8" x2="10.6" y2="4.2"/></svg>';
+
+  function isLowValueArticleThumb(url) {
+    if (!url || typeof url !== 'string') return true;
+    const u = url.toLowerCase();
+    return /wikiru\.jp|favicon|site[-_]?icon|apple-touch-icon|default[-_]?ogp|ogp[-_]?default|no[-_]?image|noimg|placeholder|blank\.|\/logo\b|[_-]logo\b|logo\.(png|jpg|jpeg|svg|gif|webp)|avatar|gravatar|s2\/favicons|icon-192|icon-512/.test(u);
+  }
+
   function refreshPhonographWidgetsInPlace() {
     const plates = document.querySelectorAll('[data-leaf-type="phonograph"]');
     if (!plates.length) return;
     const m = (HAS_ANDROID_BRIDGE && androidMediaState.active) ? androidMediaState : null;
     plates.forEach(el => {
       const tag = el.querySelector('.mod-folio-tag');
-      if (tag) tag.textContent = (m && m.isPlaying) ? 'PLAYING' : 'STANDBY';
+      const isCompactPhono = el.clientWidth > 0 && el.clientWidth < 165;
+      if (tag) tag.textContent = (m && m.isPlaying) ? (isCompactPhono ? 'PLAY' : 'PLAYING') : (isCompactPhono ? 'IDLE' : 'STANDBY');
       const hasMain = !!el.querySelector('.phono-main');
       if ((!!m) !== hasMain) {
         if (!state.isAnimating) renderBoard(false);
@@ -483,7 +498,7 @@
       const art = el.querySelector('.phono-artist');
       if (art && art.textContent !== (m.artist || '')) art.textContent = m.artist || '';
       const playBtn = el.querySelector('.phono-btn.is-play');
-      if (playBtn) playBtn.textContent = m.isPlaying ? '❚❚' : '▶';
+      if (playBtn) playBtn.innerHTML = m.isPlaying ? PHONO_PAUSE_SVG : PHONO_PLAY_SVG;
       if (m.durationMs > 0) {
         const pos = getCurrentMediaPositionMs(m);
         const pct = Math.max(0, Math.min(100, (pos / m.durationMs) * 100));
@@ -496,13 +511,26 @@
         if (cur) cur.textContent = fmtMediaTime(pos);
         if (dur) dur.textContent = fmtMediaTime(m.durationMs);
       }
-      const cv = el.querySelector('.phono-art-box canvas');
-      if (cv) {
+      const artBox = el.querySelector('.phono-art-box');
+      const cv = artBox ? artBox.querySelector('canvas') : null;
+      if (artBox && cv) {
         const artKey = m.artDataUrl ? `${m.artDataUrl.length}:${m.artDataUrl.slice(-24)}` : 'none';
         if (cv.dataset.artKey !== artKey) {
           cv.dataset.artKey = artKey;
-          if (m.artDataUrl) drawHalftoneImageToCanvas(cv, m.artDataUrl, 56);
-          else drawWoodcutSolar(cv, 52, 7);
+          if (m.artDataUrl) {
+            artBox.classList.add('is-art-loading');
+            artBox.classList.remove('has-art');
+            drawHalftoneImageToCanvas(cv, m.artDataUrl, 56);
+            requestAnimationFrame(() => {
+              artBox.classList.remove('is-art-loading');
+              artBox.classList.add('has-art');
+            });
+          } else {
+            artBox.classList.add('is-art-loading');
+            artBox.classList.remove('has-art');
+            const ctx = cv.getContext('2d');
+            if (ctx) ctx.clearRect(0, 0, cv.width, cv.height);
+          }
         }
       }
     });
@@ -962,7 +990,12 @@
     if (node.type === 'chronometer') {
       if (!isMicro) {
         const head = document.createElement('div'); head.className = 'mod-head';
-        head.innerHTML = `<span class="mod-kicker is-banner">CHRONOMETER</span><span class="mod-folio-tag" data-chrono-tag="${node.id}">${cfg.mode === 'stopwatch' ? 'STOPWATCH' : 'TIMER'}</span>`;
+        const chronoKicker = w < 145 ? 'CHR' : (w < 210 ? 'CHRONO' : 'CHRONOMETER');
+        const chronoCompact = w < 145 ? 'xs' : (w < 210 ? 'sm' : 'lg');
+        const chronoTagTxt = cfg.mode === 'stopwatch'
+          ? (chronoCompact === 'lg' ? 'STOPWATCH' : 'SW')
+          : (chronoCompact === 'lg' ? 'TIMER' : (chronoCompact === 'sm' ? 'TMR' : 'TM'));
+        head.innerHTML = `<span class="mod-kicker is-banner">${chronoKicker}</span><span class="mod-folio-tag" data-chrono-tag="${node.id}" data-chrono-compact="${chronoCompact}">${chronoTagTxt}</span>`;
         leafEl.appendChild(head);
       }
       const wrap = document.createElement('div');
@@ -991,15 +1024,22 @@
       wrap.appendChild(bar);
       if (!isMicro) {
         const btns = document.createElement('div');
-        btns.className = 'chrono-btns';
+        btns.className = 'chrono-btns' + (w < 190 ? ' is-narrow' : '');
         btns.addEventListener('pointerdown', (e) => e.stopPropagation());
         btns.addEventListener('click', (e) => e.stopPropagation());
-        [
-          { lbl: '15m', act: () => startChronoTimer(cfg, 15 * 60 * 1000) },
-          { lbl: '25m', act: () => startChronoTimer(cfg, 25 * 60 * 1000) },
-          { lbl: '50m', act: () => startChronoTimer(cfg, 50 * 60 * 1000) },
-          { lbl: cfg.mode === 'stopwatch' && cfg.running ? 'STOP' : 'SW', act: () => toggleChronoStopwatch(cfg) }
-        ].forEach(spec => {
+        const btnSpecs = w < 150
+          ? [
+              { lbl: '15m', act: () => startChronoTimer(cfg, 15 * 60 * 1000) },
+              { lbl: '25m', act: () => startChronoTimer(cfg, 25 * 60 * 1000) },
+              { lbl: cfg.mode === 'stopwatch' && cfg.running ? 'STOP' : 'SW', act: () => toggleChronoStopwatch(cfg) }
+            ]
+          : [
+              { lbl: '15m', act: () => startChronoTimer(cfg, 15 * 60 * 1000) },
+              { lbl: '25m', act: () => startChronoTimer(cfg, 25 * 60 * 1000) },
+              { lbl: '50m', act: () => startChronoTimer(cfg, 50 * 60 * 1000) },
+              { lbl: cfg.mode === 'stopwatch' && cfg.running ? 'STOP' : 'SW', act: () => toggleChronoStopwatch(cfg) }
+            ];
+        btnSpecs.forEach(spec => {
           const b = document.createElement('button');
           b.type = 'button';
           b.className = 'chrono-btn';
@@ -1022,7 +1062,7 @@
     if (node.type === 'gauge') {
       if (!isMicro) {
         const head = document.createElement('div'); head.className = 'mod-head';
-        head.innerHTML = `<span class="mod-kicker is-banner">GAUGE · 検針盤</span><span class="mod-folio-tag">TELEMETRY</span>`;
+        head.innerHTML = `<span class="mod-kicker is-banner">${w < 175 ? 'GAUGE' : 'GAUGE · 検針盤'}</span><span class="mod-folio-tag">${w < 175 ? 'SYS' : 'TELEMETRY'}</span>`;
         leafEl.appendChild(head);
       }
       const wrap = document.createElement('div');
@@ -1147,7 +1187,9 @@
     if (node.type === 'phonograph') {
       if (!isMicro) {
         const head = document.createElement('div'); head.className = 'mod-head';
-        head.innerHTML = `<span class="mod-kicker is-banner">PHONOGRAPH</span><span class="mod-folio-tag">${androidMediaState.active && androidMediaState.isPlaying ? 'PLAYING' : 'STANDBY'}</span>`;
+        const phK = w < 165 ? 'PHONO' : 'PHONOGRAPH';
+        const phT = androidMediaState.active && androidMediaState.isPlaying ? (w < 165 ? 'PLAY' : 'PLAYING') : (w < 165 ? 'IDLE' : 'STANDBY');
+        head.innerHTML = `<span class="mod-kicker is-banner">${phK}</span><span class="mod-folio-tag">${phT}</span>`;
         leafEl.appendChild(head);
       }
       const m = (HAS_ANDROID_BRIDGE && androidMediaState.active) ? androidMediaState : (cfg.demoTrack && cfg.demoTrack.active ? cfg.demoTrack : null);
@@ -1161,14 +1203,17 @@
       }
       const main = document.createElement('div'); main.className = 'phono-main';
       if (!isMicro && w >= 125) {
-        const artBox = document.createElement('div'); artBox.className = 'phono-art-box';
+        const artBox = document.createElement('div');
+        artBox.className = 'phono-art-box ' + (m.artDataUrl ? 'has-art' : 'is-art-loading');
+        const phDisc = document.createElement('div');
+        phDisc.className = 'phono-disc-placeholder';
+        phDisc.innerHTML = PHONO_DISC_PLACEHOLDER_SVG;
+        artBox.appendChild(phDisc);
         const cv = document.createElement('canvas');
         artBox.appendChild(cv);
         cv.dataset.artKey = m.artDataUrl ? `${m.artDataUrl.length}:${m.artDataUrl.slice(-24)}` : 'none';
         if (m.artDataUrl) {
           drawHalftoneImageToCanvas(cv, m.artDataUrl, 56);
-        } else {
-          drawWoodcutSolar(cv, 52, 7);
         }
         main.appendChild(artBox);
       }
@@ -1200,9 +1245,9 @@
         const ctrls = document.createElement('div'); ctrls.className = 'phono-ctrl-row';
         ctrls.addEventListener('pointerdown', (e) => e.stopPropagation());
         ctrls.addEventListener('click', (e) => e.stopPropagation());
-        const mkBtn = (txt, cls, fn) => {
+        const mkBtn = (svgHtml, cls, fn) => {
           const b = document.createElement('button');
-          b.type = 'button'; b.className = 'phono-btn' + (cls ? ' ' + cls : ''); b.textContent = txt;
+          b.type = 'button'; b.className = 'phono-btn' + (cls ? ' ' + cls : ''); b.innerHTML = svgHtml;
           b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); playSfx('tap'); });
           return b;
         };
@@ -1211,11 +1256,11 @@
           setTimeout(pollAndroidMediaFast, 750);
           setTimeout(pollAndroidMediaFast, 1400);
         };
-        ctrls.appendChild(mkBtn('⏮', '', () => {
+        ctrls.appendChild(mkBtn(PHONO_PREV_SVG, '', () => {
           if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaPrev) { window.AndroidBridge.mediaPrev(); scheduleMediaSync(); }
           else if (cfg.demoTrack) { cfg.demoTrack.positionMs = 0; renderBoard(false); }
         }));
-        ctrls.appendChild(mkBtn(m.isPlaying ? '❚❚' : '▶', 'is-play', () => {
+        ctrls.appendChild(mkBtn(m.isPlaying ? PHONO_PAUSE_SVG : PHONO_PLAY_SVG, 'is-play', () => {
           if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaPlayPause) {
             window.AndroidBridge.mediaPlayPause();
             if (androidMediaState.active) {
@@ -1228,7 +1273,7 @@
             scheduleMediaSync();
           } else if (cfg.demoTrack) { cfg.demoTrack.isPlaying = !cfg.demoTrack.isPlaying; renderBoard(false); }
         }));
-        ctrls.appendChild(mkBtn('⏭', '', () => {
+        ctrls.appendChild(mkBtn(PHONO_NEXT_SVG, '', () => {
           if (HAS_ANDROID_BRIDGE && window.AndroidBridge.mediaNext) { window.AndroidBridge.mediaNext(); scheduleMediaSync(); }
           else if (cfg.demoTrack) { cfg.demoTrack.positionMs = Math.min(cfg.demoTrack.durationMs, (cfg.demoTrack.positionMs || 0) + 30000); renderBoard(false); }
         }));
@@ -1241,7 +1286,7 @@
     if (node.type === 'almanac') {
       if (!isMicro) {
         const head = document.createElement('div'); head.className = 'mod-head';
-        head.innerHTML = `<span class="mod-kicker is-banner">ALMANAC</span><span class="mod-folio-tag">${new Date().toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short' })}</span>`;
+        head.innerHTML = `<span class="mod-kicker is-banner">${w < 160 ? 'ALM.' : 'ALMANAC'}</span><span class="mod-folio-tag">${new Date().toLocaleDateString('ja-JP', w < 160 ? { month: 'numeric', day: 'numeric' } : { month: 'numeric', day: 'numeric', weekday: 'short' })}</span>`;
         leafEl.appendChild(head);
       }
       const astro = computeAlmanacAstro(new Date());
@@ -1274,7 +1319,7 @@
         } else if (cfg.manualTime) {
           evTime = cfg.manualTime;
         }
-        nextBox.innerHTML = `<div class="almanac-next-time">${escapeHtml(evTime)}</div><div class="almanac-next-title">${escapeHtml(evTitle)}</div>`;
+        nextBox.innerHTML = `<div class="almanac-next-time">${ALMANAC_CAL_SVG}<span>${escapeHtml(evTime)}</span></div><div class="almanac-next-title">${escapeHtml(evTitle)}</div>`;
       }
       wrap.appendChild(nextBox);
       leafEl.appendChild(wrap);
@@ -1431,7 +1476,9 @@
     if (!isCompact) {
       const deckFlow = document.createElement('div');
       deckFlow.className = 'art-flow-body' + (isLatin ? ' is-latin-flow' : '');
-      const showThumb = (w >= 210 && h >= 145);
+      const curImg = (curRssItem && curRssItem.imageUrl) || cfg.imageUrl || '';
+      const hasValidThumb = Boolean(curImg) && !isLowValueArticleThumb(curImg);
+      const showThumb = (w >= 210 && h >= 145) && hasValidThumb;
       if (showThumb) {
         const thumbW = Math.max(68, Math.min(104, Math.floor(w * 0.30)));
         const thumbH = Math.max(58, Math.min(88, Math.floor(h * 0.38)));
@@ -1439,47 +1486,29 @@
         wbox.className = 'art-woodcut-box is-floated';
         wbox.style.width = `${thumbW}px`;
         wbox.style.height = `${thumbH}px`;
-        const curImg = (curRssItem && curRssItem.imageUrl) || cfg.imageUrl || '';
-        const curIcon = (curRssItem && curRssItem.siteIconUrl) || cfg.siteIconUrl || ((typeof getFaviconUrlForLink === 'function' && (cfg.link || cfg.rssUrl)) ? getFaviconUrlForLink(cfg.link || cfg.rssUrl) : '');
-        const drawFallbackSolar = () => {
-          wbox.innerHTML = '';
-          const cv = document.createElement('canvas');
-          drawWoodcutSolar(cv, Math.min(thumbW, thumbH) - 6, cfg.figSeed || 1);
-          wbox.appendChild(cv);
+        const promoteToDropCapTextOnly = () => {
+          if (wbox.parentElement) wbox.remove();
+          deckFlow.classList.add('is-text-only-editorial');
         };
-        const renderSiteIconOrSolar = () => {
-          if (!curIcon) { drawFallbackSolar(); return; }
-          wbox.innerHTML = '';
-          const ic = document.createElement('img');
-          ic.className = 'art-site-icon';
-          ic.src = curIcon;
-          ic.alt = '';
-          ic.loading = 'lazy';
-          ic.referrerPolicy = 'no-referrer';
-          ic.onerror = drawFallbackSolar;
-          wbox.appendChild(ic);
+        const im = document.createElement('img');
+        im.className = 'art-thumb-img';
+        im.src = curImg;
+        im.alt = '';
+        im.loading = 'lazy';
+        im.referrerPolicy = 'no-referrer';
+        im.onload = () => {
+          if (im.naturalWidth > 0 && (im.naturalWidth < 120 || im.naturalHeight < 90)) {
+            promoteToDropCapTextOnly();
+          }
         };
-        if (curImg) {
-          const im = document.createElement('img');
-          im.className = 'art-thumb-img';
-          im.src = curImg;
-          im.alt = '';
-          im.loading = 'lazy';
-          im.referrerPolicy = 'no-referrer';
-          im.onerror = renderSiteIconOrSolar;
-          wbox.appendChild(im);
-        } else if (curIcon) {
-          renderSiteIconOrSolar();
-          if (typeof enrichArticleOgpImage === 'function' && ((curRssItem && curRssItem.link) || cfg.link)) {
-            setTimeout(() => enrichArticleOgpImage(node), 400);
-          }
-        } else {
-          drawFallbackSolar();
-          if (typeof enrichArticleOgpImage === 'function' && ((curRssItem && curRssItem.link) || cfg.link)) {
-            setTimeout(() => enrichArticleOgpImage(node), 400);
-          }
-        }
+        im.onerror = promoteToDropCapTextOnly;
+        wbox.appendChild(im);
         deckFlow.appendChild(wbox);
+      } else {
+        deckFlow.classList.add('is-text-only-editorial');
+        if (!curImg && typeof enrichArticleOgpImage === 'function' && ((curRssItem && curRssItem.link) || cfg.link)) {
+          setTimeout(() => enrichArticleOgpImage(node), 400);
+        }
       }
       const cols = document.createElement('div');
       const useTwoCol = !showThumb && w >= 380;
@@ -1763,6 +1792,10 @@
       const curCoreMode = getBoardCoreMode();
       const curCoreRatio = getBoardCoreRatio();
       const plates = computeGoldenPlates(W, H, getBoardDensity(), curCoreMode, curCoreRatio);
+      if (plates.isSpread) {
+        pageEl.classList.add('is-spread-page');
+        pageEl.style.setProperty('--spread-fold-x', `${Math.round(plates.gutterX + plates.gutterW / 2)}px`);
+      }
       plates.forEach((p, idx) => {
         const el = document.createElement('section');
         el.className = 'macro-plate' + (p.isCore ? ' is-core' : '') + (p.isCore && state.isEditMode && state.selectedCore ? ' is-selected' : '');
@@ -2072,7 +2105,10 @@
     if (ebCore) {
       const cm = getBoardCoreMode();
       const cr = getBoardCoreRatio();
-      ebCore.textContent = cm === 'hidden' ? '◯ 核:非表示' : (cm === 'mini' ? '◉ 核:極小' : (cr !== null ? `◉ 核:${Math.round(cr * 100)}%` : '◉ 核:標準'));
+      const ebCoreLbl = ebCore.querySelector('.eb-lbl');
+      const coreLabelTxt = cm === 'hidden' ? '核:非表示' : (cm === 'mini' ? '核:極小' : (cr !== null ? `核:${Math.round(cr * 100)}%` : '核:標準'));
+      if (ebCoreLbl) ebCoreLbl.textContent = coreLabelTxt;
+      else ebCore.textContent = coreLabelTxt;
       ebCore.classList.toggle('accent', cm === 'hidden' || Boolean(state.selectedCore));
     }
   }
@@ -3230,7 +3266,7 @@
     }
     if (type === 'article') {
       box.innerHTML = `
-        <label class="ctrl-label">この枠専用のサイト / RSS URL（他の枠には影響しません）</label>
+        <label class="ctrl-label">枠専用 RSS / サイト URL</label>
         <div style="display:flex;gap:5px">
           <input class="field-input" id="mfArtUrl" type="url" autocomplete="off" autocapitalize="off" placeholder="https://gigazine.net/news/rss_2.0/" value="${escapeAttr(cfg.rssUrl || cfg.link || '')}" style="flex:1">
           <button class="batch-btn primary" id="mfArtFetchRss" type="button" style="white-space:nowrap">取込</button>
@@ -3270,7 +3306,7 @@
         }
         return 1.33;
       };
-      box.innerHTML = `<label class="ctrl-label">写真・GIF・ループ動画（MP4/WebM）を選択（原寸保存＋切り抜き）</label><input class="field-input" id="mfPhotoIn" type="file" accept="image/*,video/mp4,video/webm">${cfg.src ? `<button class="action-btn" id="mfPhotoRecrop" type="button" style="width:100%;margin-top:2px">✂ 切り抜き範囲・位置を調整</button>` : ''}<label class="ctrl-label">フィルター</label><div class="seg-row" id="mfPFlt"><button class="seg-btn ${cfg.filter === 'original' ? 'is-active' : ''}" data-v="original" type="button">原色</button><button class="seg-btn ${(cfg.filter || 'halftone') === 'halftone' ? 'is-active' : ''}" data-v="halftone" type="button">網点</button><button class="seg-btn ${cfg.filter === 'etching' ? 'is-active' : ''}" data-v="etching" type="button">銅版</button></div>`;
+      box.innerHTML = `<label class="ctrl-label">写真・GIF・ループ動画</label><input class="field-input" id="mfPhotoIn" type="file" accept="image/*,video/mp4,video/webm">${cfg.src ? `<button class="action-btn" id="mfPhotoRecrop" type="button" style="width:100%;margin-top:2px">✂ 切り抜き範囲・位置を調整</button>` : ''}<label class="ctrl-label">フィルター</label><div class="seg-row" id="mfPFlt"><button class="seg-btn ${cfg.filter === 'original' ? 'is-active' : ''}" data-v="original" type="button">原色</button><button class="seg-btn ${(cfg.filter || 'halftone') === 'halftone' ? 'is-active' : ''}" data-v="halftone" type="button">網点</button><button class="seg-btn ${cfg.filter === 'etching' ? 'is-active' : ''}" data-v="etching" type="button">銅版</button></div>`;
       box.querySelector('#mfPhotoIn').addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
         e.target.value = '';
@@ -4921,7 +4957,7 @@
     if (btnEditLock) {
       const on = Boolean(state.editLongPressOnly);
       btnEditLock.classList.toggle('is-active', on);
-      btnEditLock.textContent = `組版誤爆ロック（長押し起動）: ${on ? 'ON' : 'OFF'}`;
+      btnEditLock.textContent = `組版ロック（長押し）: ${on ? 'ON' : 'OFF'}`;
     }
     const btnAutoHome = document.getElementById('btnToggleAutoHomeFolio');
     if (btnAutoHome) {
@@ -6147,6 +6183,13 @@
       el.textContent = formatChronoDisplay(cfg);
       const fill = document.querySelector(`[data-chrono-fill="${nid}"]`);
       if (fill) fill.style.width = `${computeChronoProgressPct(cfg).toFixed(1)}%`;
+      const tag = document.querySelector(`[data-chrono-tag="${nid}"]`);
+      if (tag) {
+        const cm = tag.dataset.chronoCompact || 'lg';
+        tag.textContent = cfg.mode === 'stopwatch'
+          ? (cm === 'lg' ? 'STOPWATCH' : 'SW')
+          : (cm === 'lg' ? 'TIMER' : (cm === 'sm' ? 'TMR' : 'TM'));
+      }
     });
   }
   function findLeafByIdAllBoards(leafId) {
@@ -6270,3 +6313,24 @@
   function refreshGaugeWidgetsInPlace() {
     document.querySelectorAll('[data-gauge-node-id]').forEach(wrap => renderGaugeContentInto(wrap));
   }
+
+  // v69: Delegated '?' help toggle inside Tuner / Shell sheets
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('.tuner-help-btn') : null;
+    if (!btn) return;
+    e.stopPropagation();
+    const row = btn.closest('.ctrl-label-row') || btn.parentElement;
+    if (!row || !row.parentElement) return;
+    const next = row.nextElementSibling;
+    if (next && next.classList.contains('tuner-help-note')) {
+      next.remove();
+      btn.classList.remove('is-open');
+      return;
+    }
+    const note = document.createElement('div');
+    note.className = 'tuner-help-note';
+    note.textContent = btn.dataset.help || '';
+    row.insertAdjacentElement('afterend', note);
+    btn.classList.add('is-open');
+    if (typeof playSfx === 'function') playSfx('tap');
+  });

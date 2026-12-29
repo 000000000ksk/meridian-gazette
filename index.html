@@ -74,7 +74,7 @@
       <span class="edition-mode-badge">組版中</span>
     </div>
     <div class="edition-right">
-      <button class="wire-pill conc-trigger" id="btnConcordance" type="button" title="紙面内クイック索引（アプリ起動・計算・電報追記）">⌕</button>
+      <button class="wire-pill conc-trigger" id="btnConcordance" type="button" title="紙面内クイック索引"><svg class="meridian-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><line x1="10.4" y1="10.4" x2="14" y2="14"/></svg></button>
       <button class="wire-pill bm-pin-btn" id="btnPinBookmark" type="button" title="現在の面をしおりに挟む / 解除">⚑</button>
       <button class="wire-pill" id="wireTimerBtn" type="button" title="タップで機械式タイマー開始/一時停止・長押しでリセット"><span class="wire-dot"></span><span id="wireTimerTxt">05:00</span></button>
       <span id="editionModeLabel">&nbsp;</span>
@@ -128,26 +128,26 @@
   </div>
 
   <footer class="press-dock" role="toolbar" aria-label="紙面操作バー">
-    <button class="press-btn" id="btnUp" type="button"><span class="press-glyph" aria-hidden="true">⌂</span><span>表紙</span></button>
-    <button class="press-btn" id="btnIndex" type="button"><span class="press-glyph" aria-hidden="true">§</span><span>Index</span></button>
-    <button class="press-btn" id="btnEdit" type="button"><span class="press-glyph" aria-hidden="true">✂</span><span>組版</span></button>
-    <button class="press-btn is-active" id="btnSfx" type="button"><span class="press-glyph" aria-hidden="true">♪</span><span>Sfx</span></button>
-    <button class="press-btn" id="btnTuner" type="button"><span class="press-glyph" aria-hidden="true">⚙</span><span>Tuner</span></button>
+    <button class="press-btn" id="btnUp" type="button"><span class="press-glyph" aria-hidden="true"><svg class="meridian-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M2.2 7.5L8 2.5l5.8 5"/><path d="M4 6.5V13.5h8V6.5"/><line x1="6.8" y1="13.5" x2="6.8" y2="9.8"/><line x1="9.2" y1="13.5" x2="9.2" y2="9.8"/></svg></span><span>表紙</span></button>
+    <button class="press-btn" id="btnIndex" type="button"><span class="press-glyph" aria-hidden="true"><svg class="meridian-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11"/><line x1="5" y1="5.5" x2="11" y2="5.5"/><line x1="5" y1="8" x2="11" y2="8"/><line x1="5" y1="10.5" x2="8.8" y2="10.5"/></svg></span><span>Index</span></button>
+    <button class="press-btn" id="btnEdit" type="button"><span class="press-glyph" aria-hidden="true"><svg class="meridian-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6"/><line x1="8" y1="2.2" x2="8" y2="13.8"/><line x1="2.2" y1="8.2" x2="8" y2="8.2"/></svg></span><span>組版</span></button>
+    <button class="press-btn is-active" id="btnSfx" type="button"><span class="press-glyph" aria-hidden="true"><svg class="meridian-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M6.5 11.8V4l6-1.2v7.6"/><circle cx="4.8" cy="11.8" r="1.7"/><circle cx="10.8" cy="10.4" r="1.7"/></svg></span><span>Sfx</span></button>
+    <button class="press-btn" id="btnTuner" type="button"><span class="press-glyph" aria-hidden="true"><svg class="meridian-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="8" cy="8" r="2.6"/><circle cx="8" cy="8" r="5.5" stroke-dasharray="2.1 2.2"/><line x1="8" y1="1.2" x2="8" y2="2.6"/><line x1="8" y1="13.4" x2="8" y2="14.8"/><line x1="1.2" y1="8" x2="2.6" y2="8"/><line x1="13.4" y1="8" x2="14.8" y2="8"/></svg></span><span>Tuner</span></button>
   </footer>
 </div>
 
 <div class="edit-bar" id="editBar">
-  <button class="edit-bar-btn accent" id="ebLedger" type="button">≡ 枠一覧</button>
-  <button class="edit-bar-btn accent" id="ebFolios" type="button">▤ 面一覧</button>
-  <button class="edit-bar-btn" id="ebUndo" type="button" disabled title="一つ前に戻す">↩ 戻す</button>
-  <button class="edit-bar-btn" id="ebRedo" type="button" disabled title="やり直す">↪ 進む</button>
+  <button class="edit-bar-btn accent" id="ebLedger" type="button"><svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><line x1="2.5" y1="4" x2="13.5" y2="4"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="12" x2="10" y2="12"/></svg><span>枠一覧</span></button>
+  <button class="edit-bar-btn accent" id="ebFolios" type="button"><svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="2.2" y="3" width="5" height="10"/><rect x="8.8" y="3" width="5" height="10"/></svg><span>面一覧</span></button>
+  <button class="edit-bar-btn" id="ebUndo" type="button" disabled title="一つ前に戻す"><svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M5.5 4.5L2.5 7.5l3 3"/><path d="M3 7.5h7a3.2 3.2 0 0 1 0 6.4H7.5"/></svg><span>戻す</span></button>
+  <button class="edit-bar-btn" id="ebRedo" type="button" disabled title="やり直す"><svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M10.5 4.5l3 3-3 3"/><path d="M13 7.5H6a3.2 3.2 0 0 0 0 6.4h2.5"/></svg><span>進む</span></button>
   <span class="edit-bar-sep" aria-hidden="true"></span>
-  <button class="edit-bar-btn" id="ebSplitV" type="button">│ 縦割</button>
-  <button class="edit-bar-btn" id="ebSplitH" type="button">─ 横割</button>
-  <button class="edit-bar-btn accent" id="ebConfig" type="button">⚙ 編集</button>
-  <button class="edit-bar-btn accent" id="ebShell" type="button">⊞ 枠UI</button>
-  <button class="edit-bar-btn" id="ebCore" type="button" title="黒い核の表示サイズ切替（標準→極小→非表示）">◉ 核:標準</button>
-  <button class="edit-bar-btn danger" id="ebMerge" type="button">✕ 統合</button>
+  <button class="edit-bar-btn" id="ebSplitV" type="button"><svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="2.2" y="2.5" width="11.6" height="11"/><line x1="8" y1="2.5" x2="8" y2="13.5"/></svg><span>縦割</span></button>
+  <button class="edit-bar-btn" id="ebSplitH" type="button"><svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="2.2" y="2.5" width="11.6" height="11"/><line x1="2.2" y1="8" x2="13.8" y2="8"/></svg><span>横割</span></button>
+  <button class="edit-bar-btn accent" id="ebConfig" type="button"><svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><line x1="2.5" y1="5" x2="13.5" y2="5"/><circle cx="6" cy="5" r="1.6" fill="currentColor"/><line x1="2.5" y1="11" x2="13.5" y2="11"/><circle cx="10.5" cy="11" r="1.6" fill="currentColor"/></svg><span>編集</span></button>
+  <button class="edit-bar-btn accent" id="ebShell" type="button"><svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6"/><line x1="2.2" y1="5.5" x2="13.8" y2="5.5"/><line x1="2.2" y1="11" x2="13.8" y2="11"/></svg><span>枠UI</span></button>
+  <button class="edit-bar-btn" id="ebCore" type="button" title="黒い核のサイズ切替"><svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2.2" fill="currentColor"/></svg><span class="eb-lbl">核:標準</span></button>
+  <button class="edit-bar-btn danger" id="ebMerge" type="button"><svg class="meridian-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><line x1="3.5" y1="3.5" x2="12.5" y2="12.5"/><line x1="12.5" y1="3.5" x2="3.5" y2="12.5"/></svg><span>統合</span></button>
 </div>
 
 <!-- System Shell Layer Editor Sheet -->
@@ -159,7 +159,7 @@
     </div>
     <div class="sheet-body">
       <div class="ctrl-group">
-        <div class="ctrl-label-row"><span class="ctrl-label">小口インデックス（辞書の爪引き）</span><span class="ctrl-val" id="valThumbPos">非表示</span></div>
+        <div class="ctrl-label-row"><span class="ctrl-label">小口インデックス <button class="tuner-help-btn" type="button" data-help="画面端を指でなぞって面を素早く移動する辞書式の爪引きバーです。" aria-label="解説"><svg class="tuner-help-ico" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.5"/><line x1="8" y1="11.8" x2="8" y2="12.2"/></svg></button></span><span class="ctrl-val" id="valThumbPos">非表示</span></div>
         <div class="seg-row" id="segThumbPos">
           <button class="seg-btn is-active" data-val="hidden" type="button">非表示</button>
           <button class="seg-btn" data-val="right" type="button">右端</button>
@@ -171,28 +171,28 @@
         <input class="custom-range" id="rngThumbY" type="range" min="18" max="82" step="2" value="50">
       </div>
       <div class="ctrl-group">
-        <div class="ctrl-label-row"><span class="ctrl-label">新聞題字（マストヘッド）</span><span class="ctrl-val" id="valShowMast">表示</span></div>
+        <div class="ctrl-label-row"><span class="ctrl-label">新聞題字</span><span class="ctrl-val" id="valShowMast">表示</span></div>
         <div class="seg-row" id="segShowMast">
           <button class="seg-btn is-active" data-val="1" type="button">表示</button>
           <button class="seg-btn" data-val="0" type="button">非表示</button>
         </div>
       </div>
       <div class="ctrl-group">
-        <div class="ctrl-label-row"><span class="ctrl-label">号外・現在面帯（EXCLUSIVE）</span><span class="ctrl-val" id="valShowStrip">表示</span></div>
+        <div class="ctrl-label-row"><span class="ctrl-label">号外・現在面帯</span><span class="ctrl-val" id="valShowStrip">表示</span></div>
         <div class="seg-row" id="segShowStrip">
           <button class="seg-btn is-active" data-val="1" type="button">表示</button>
           <button class="seg-btn" data-val="0" type="button">非表示</button>
         </div>
       </div>
       <div class="ctrl-group">
-        <div class="ctrl-label-row"><span class="ctrl-label">下部索引帯（CLOCK 1 — …）</span><span class="ctrl-val" id="valShowPStrip">表示</span></div>
+        <div class="ctrl-label-row"><span class="ctrl-label">下部索引帯</span><span class="ctrl-val" id="valShowPStrip">表示</span></div>
         <div class="seg-row" id="segShowPStrip">
           <button class="seg-btn is-active" data-val="1" type="button">表示</button>
           <button class="seg-btn" data-val="0" type="button">非表示</button>
         </div>
       </div>
       <div class="ctrl-group">
-        <div class="ctrl-label-row"><span class="ctrl-label">題字下の1行号外帯（BULLETIN）</span><span class="ctrl-val" id="valShowBulletin">表示</span></div>
+        <div class="ctrl-label-row"><span class="ctrl-label">1行号外帯 · BULLETIN</span><span class="ctrl-val" id="valShowBulletin">表示</span></div>
         <div class="seg-row" id="segShowBulletin">
           <button class="seg-btn is-active" data-val="1" type="button">表示</button>
           <button class="seg-btn" data-val="0" type="button">非表示</button>
@@ -219,7 +219,7 @@
         </div>
       </div>
       <div class="ctrl-group">
-        <div class="ctrl-label-row"><span class="ctrl-label">題字カスタム名称（空欄で銘柄標準）</span><span class="ctrl-val">MASTHEAD</span></div>
+        <div class="ctrl-label-row"><span class="ctrl-label">題字カスタム名称 <button class="tuner-help-btn" type="button" data-help="空欄にすると選択中の銘柄標準タイトルを表示します。" aria-label="解説"><svg class="tuner-help-ico" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.5"/><line x1="8" y1="11.8" x2="8" y2="12.2"/></svg></button></span><span class="ctrl-val">MASTHEAD</span></div>
         <input class="field-input" id="inpCustomTitle" type="text" placeholder="例：THE MERIDIAN GAZETTE">
       </div>
       <div class="ctrl-group">
@@ -232,7 +232,7 @@
         </div>
       </div>
       <div class="ctrl-group">
-        <div class="ctrl-label-row"><span class="ctrl-label">紙面・アプリ設定の保全（JSONバックアップ）</span><span class="ctrl-val">BACKUP</span></div>
+        <div class="ctrl-label-row"><span class="ctrl-label">紙面・設定バックアップ</span><span class="ctrl-val">BACKUP</span></div>
         <div class="action-grid">
           <button class="action-btn" id="btnBackupJson" type="button">↓ JSONバックアップ保存</button>
           <button class="action-btn" id="btnRestoreJson" type="button">↑ JSONから復元</button>
@@ -248,7 +248,7 @@
 <div class="sheet-backdrop" id="tunerSheet" aria-hidden="true">
   <div class="sheet-panel" role="dialog" aria-label="Tuner">
     <div class="sheet-header">
-      <h2 class="sheet-title">PRESS MECHANISM · 機構と銘柄 · v68</h2>
+      <h2 class="sheet-title">PRESS MECHANISM · 機構と銘柄 · v69</h2>
       <button class="sheet-close" id="closeTuner" type="button">Close</button>
     </div>
     <div class="sheet-tabs">
@@ -286,7 +286,7 @@
             <button class="seg-btn is-active" id="btnToggleHomeReset" type="button">ホーム押下: 第1面へ</button>
           </div>
           <div class="seg-row" style="margin-top:4px">
-            <button class="seg-btn" id="btnToggleEditLock" type="button">組版誤爆ロック（長押し起動）: OFF</button>
+            <button class="seg-btn" id="btnToggleEditLock" type="button">組版ロック（長押し）: OFF</button>
           </div>
           <div class="seg-row" style="margin-top:4px">
             <button class="seg-btn" id="btnToggleAutoHomeFolio" type="button">表紙の時間帯自動切替: OFF</button>
@@ -305,7 +305,7 @@
           <input class="custom-range" id="rngWave" type="range" min="16" max="110" step="4" value="56">
         </div>
         <div class="ctrl-group">
-          <div class="ctrl-label-row"><span class="ctrl-label">組版テンプレート（現在面の枠を上書き・2回押し確認）</span><span class="ctrl-val" id="valTpl">朝刊一面</span></div>
+          <div class="ctrl-label-row"><span class="ctrl-label">組版テンプレート <button class="tuner-help-btn" type="button" data-help="現在面の枠構成をテンプレートで上書きします（誤操作防止の2回押し確認）。" aria-label="解説"><svg class="tuner-help-ico" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.5"/><line x1="8" y1="11.8" x2="8" y2="12.2"/></svg></button></span><span class="ctrl-val" id="valTpl">朝刊一面</span></div>
           <div class="seg-row" id="segTpl1">
             <button class="seg-btn" data-tpl="morning" type="button">朝刊一面</button>
             <button class="seg-btn" data-tpl="observatory" type="button">計器観測盤</button>
@@ -332,7 +332,7 @@
 
       <div id="tunerTabPaper" class="ctrl-group" style="gap:10px;display:none">
         <div class="ctrl-group">
-          <div class="ctrl-label-row"><span class="ctrl-label">Master Edition（配色・書体のみ／組版維持）</span><span class="ctrl-val" id="valEdition">MERIDIAN</span></div>
+          <div class="ctrl-label-row"><span class="ctrl-label">Master Edition <button class="tuner-help-btn" type="button" data-help="配色と書体のみを切り替え、現在の組版や写真は維持します。" aria-label="解説"><svg class="tuner-help-ico" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.5"/><line x1="8" y1="11.8" x2="8" y2="12.2"/></svg></button></span><span class="ctrl-val" id="valEdition">MERIDIAN</span></div>
           <div class="seg-row" id="segEdition">
             <button class="seg-btn is-active" data-val="prophet" type="button">経線新聞</button>
             <button class="seg-btn" data-val="broadsheet" type="button">正統朝刊</button>
@@ -353,7 +353,7 @@
           </div>
         </div>
         <div class="ctrl-group">
-          <div class="ctrl-label-row"><span class="ctrl-label">APP SHELF 既定表現（各棚で個別上書き可）</span><span class="ctrl-val" id="valShelfStyle">印章メダリオン</span></div>
+          <div class="ctrl-label-row"><span class="ctrl-label">APP SHELF 既定表現 <button class="tuner-help-btn" type="button" data-help="全体の標準スタイルを設定します。各棚の編集画面から個別変更も可能です。" aria-label="解説"><svg class="tuner-help-ico" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.5"/><line x1="8" y1="11.8" x2="8" y2="12.2"/></svg></button></span><span class="ctrl-val" id="valShelfStyle">印章メダリオン</span></div>
           <div class="seg-row" id="segShelfStyle1">
             <button class="seg-btn is-active" data-val="medallion" type="button">印章メダリオン</button>
             <button class="seg-btn" data-val="hatching" type="button">45°斜線版画</button>
@@ -365,7 +365,7 @@
           </div>
         </div>
         <div class="ctrl-group">
-          <div class="ctrl-label-row"><span class="ctrl-label">MORNING / NIGHT（時間帯自動切替）</span><span class="ctrl-val" id="valAutoEdition">OFF</span></div>
+          <div class="ctrl-label-row"><span class="ctrl-label">MORNING / NIGHT <button class="tuner-help-btn" type="button" data-help="時刻に応じて朝刊・夜刊の銘柄へ自動切替します。" aria-label="解説"><svg class="tuner-help-ico" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.5"/><line x1="8" y1="11.8" x2="8" y2="12.2"/></svg></button></span><span class="ctrl-val" id="valAutoEdition">OFF</span></div>
           <div class="action-grid" style="margin-bottom:4px">
             <button class="action-btn" id="btnToggleAutoEdition" type="button">時間帯自動切替: OFF</button>
             <select class="field-input" id="selNightHour" aria-label="深夜版の開始時刻" style="padding:5px 6px">
@@ -383,7 +383,7 @@
           </select>
         </div>
         <div class="ctrl-group">
-          <div class="ctrl-label-row"><span class="ctrl-label">EDITION PRESET（注意：現在面の組版を上書き）</span><span class="ctrl-val">2-TAP確認</span></div>
+          <div class="ctrl-label-row"><span class="ctrl-label">EDITION PRESET <button class="tuner-help-btn" type="button" data-help="保存した配色と現在面の組版構成をまとめて復元します（2回押し確認）。" aria-label="解説"><svg class="tuner-help-ico" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.5"/><line x1="8" y1="11.8" x2="8" y2="12.2"/></svg></button></span><span class="ctrl-val">2-TAP確認</span></div>
           <div class="seg-row" id="segEditionPreset">
             <button class="seg-btn" data-edp="weekday" type="button">平日・実用版</button>
             <button class="seg-btn" data-edp="holiday" type="button">休日・画報版</button>
@@ -423,7 +423,7 @@
           <div class="ctrl-label-row"><span class="ctrl-label">Backing Intensity (裏地の濃さ)</span><span class="ctrl-val" id="valBleed">8%</span></div>
           <input class="custom-range" id="rngBleed" type="range" min="0" max="24" step="1" value="8">
         </div>
-        <button class="action-btn" id="btnResetLayout" type="button">この面の割付を初期紙面に戻す（2回押し確認）</button>
+        <button class="action-btn" id="btnResetLayout" type="button">現在面の割付を初期化</button>
       </div>
     </div>
   </div>
@@ -490,7 +490,7 @@
         </div>
         <button class="action-btn" id="btnOpenScrapbook" type="button" style="width:100%">切り抜き帳を開く（SCRAPBOOK · 0件）</button>
         <div class="ctrl-group">
-          <div class="ctrl-label-row"><span class="ctrl-label">EDITION SHIFT（配色のみ切替／組版維持）</span><span class="ctrl-val">THEME</span></div>
+          <div class="ctrl-label-row"><span class="ctrl-label">EDITION SHIFT</span><span class="ctrl-val">THEME</span></div>
           <div class="seg-row" id="segFocusShift">
             <button class="seg-btn" data-ed="prophet" type="button">経線新聞</button>
             <button class="seg-btn" data-ed="broadsheet" type="button">正統朝刊</button>
