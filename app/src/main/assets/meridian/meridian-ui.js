@@ -778,6 +778,8 @@
         let lpTimer = null, lpX = 0, lpY = 0;
         const cancelLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
         const triggerLpForTile = (tile) => {
+          if (!tile || !tile.isConnected || state.isEditMode || document.hidden) return;
+          if (typeof clearActiveLeafPress === 'function') clearActiveLeafPress();
           const idx = Number(tile.dataset.itemIdx);
           const rawIdx = Number(tile.dataset.rawIdx);
           const item = items[idx];
@@ -787,10 +789,12 @@
           try { if (navigator.vibrate) navigator.vibrate(16); } catch (_) {}
           openAppContextMenu(node, rawIdx, item, tile.dataset.pkg || item.pkg || '');
         };
+        scroller.addEventListener('scroll', cancelLp, { passive: true });
         stage.addEventListener('touchstart', (ev) => {
-          if (state.isEditMode || ev.touches.length !== 1) return;
+          if (state.isEditMode || ev.touches.length !== 1 || document.documentElement.classList.contains('is-booting')) return;
           const tile = ev.target && ev.target.closest ? ev.target.closest('.sq-tile') : null;
           if (!tile) return;
+          if (typeof clearActiveLeafPress === 'function') clearActiveLeafPress();
           lpX = ev.touches[0].clientX;
           lpY = ev.touches[0].clientY;
           cancelLp();
@@ -1628,6 +1632,19 @@
     return `<svg class="almanac-moon-svg" viewBox="0 0 22 22"><circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="currentColor" stroke-width="1.3"/>${litPath}</svg>`;
   }
 
+  let _bootReadyAt = 0;
+  let _activeLeafPressTimer = null;
+  function clearActiveLeafPress() {
+    if (_activeLeafPressTimer) {
+      clearTimeout(_activeLeafPressTimer);
+      _activeLeafPressTimer = null;
+    }
+  }
+  window.addEventListener('pointerup', clearActiveLeafPress, { passive: true, capture: true });
+  window.addEventListener('pointercancel', clearActiveLeafPress, { passive: true, capture: true });
+  window.addEventListener('blur', clearActiveLeafPress);
+  document.addEventListener('visibilitychange', clearActiveLeafPress);
+
   function renderBspNode(node, container, w, h) {
     if (!node.dir) {
       const leaf = document.createElement('div');
@@ -1635,15 +1652,30 @@
       leaf.dataset.leafId = node.id;
       renderLeafContent(leaf, node, w, h);
 
-      let pressTimer = null;
-      leaf.addEventListener('pointerdown', () => {
-        if (state.isEditMode) return;
-        pressTimer = setTimeout(() => { pressTimer = null; setEditMode(true, node.id); playSfx('snap'); showToast('組版モードON'); }, 460);
+      let lpX = 0, lpY = 0;
+      leaf.addEventListener('pointerdown', (ev) => {
+        if (state.isEditMode || state.isAnimating || state.editLongPressOnly || document.documentElement.classList.contains('is-booting')) return;
+        if (!_bootReadyAt || (Date.now() - _bootReadyAt) < 1000) return;
+        if (ev.button && ev.button !== 0) return;
+        if (ev.target && ev.target.closest && ev.target.closest('.sq-tile, button, input, textarea, select, a, .agent-report-row, .phono-seek-wrap, .memo-inp')) return;
+        clearActiveLeafPress();
+        lpX = ev.clientX || 0;
+        lpY = ev.clientY || 0;
+        _activeLeafPressTimer = setTimeout(() => {
+          _activeLeafPressTimer = null;
+          if (!leaf.isConnected || state.isEditMode || state.isAnimating || document.hidden || document.documentElement.classList.contains('is-booting')) return;
+          setEditMode(true, node.id);
+          playSfx('snap');
+          showToast('組版モードON');
+        }, 480);
       });
-      const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
-      leaf.addEventListener('pointerup', cancelPress);
-      leaf.addEventListener('pointercancel', cancelPress);
-      leaf.addEventListener('pointermove', cancelPress);
+      leaf.addEventListener('pointerup', clearActiveLeafPress);
+      leaf.addEventListener('pointercancel', clearActiveLeafPress);
+      leaf.addEventListener('pointerleave', clearActiveLeafPress);
+      leaf.addEventListener('pointermove', (ev) => {
+        if (!_activeLeafPressTimer) return;
+        if (Math.hypot((ev.clientX || 0) - lpX, (ev.clientY || 0) - lpY) > 8) clearActiveLeafPress();
+      });
       leaf.addEventListener('click', (e) => {
         e.stopPropagation();
         if (state.isEditMode) { state.selectedCore = false; state.selectedLeafId = node.id; updateSelectionUi(); playSfx('tap'); return; }
@@ -2032,6 +2064,7 @@
   }
 
   function activateFolioEntry(entry, fromCache = false) {
+    clearActiveLeafPress();
     if (activeFolioEntry && activeFolioEntry.el && activeFolioEntry !== entry) {
       savePageScroll(activeFolioEntry.el);
     }
@@ -2126,6 +2159,12 @@
   }
 
   function setEditMode(on, selectId = null) {
+    if (on) {
+      if (document.documentElement.classList.contains('is-booting') || !_bootReadyAt || (Date.now() - _bootReadyAt) < 1000) {
+        return;
+      }
+      clearActiveLeafPress();
+    }
     state.isEditMode = on;
     document.body.classList.toggle('is-edit-mode', on);
     document.getElementById('btnEdit').classList.toggle('is-edit-active', on);
@@ -4705,7 +4744,7 @@
       const goFolio = (enterEdit) => {
         closeAllSheets();
         jumpToFolioPath(rootDepth, stack);
-        if (enterEdit) setTimeout(() => toggleEditMode(true), state.mech === 'instant' ? 10 : 220);
+        if (enterEdit) setTimeout(() => setEditMode(true), state.mech === 'instant' ? 10 : 220);
       };
       card.querySelector('.folio-preview-wrap').addEventListener('click', () => goFolio(false));
       card.querySelector('[data-act="open"]').addEventListener('click', () => goFolio(false));
@@ -4851,7 +4890,7 @@
       wirePressTimer = setTimeout(() => { wireRunning = false; wireSec = 300; syncWireUi(); playSfx('snap'); showToast('電信タイマーを 05:00 にリセット'); }, 550);
     });
     const clrW = () => { if (wirePressTimer) { clearTimeout(wirePressTimer); wirePressTimer = null; } };
-    wireBtn.addEventListener('pointerup', clrW); wireBtn.addEventListener('pointercancel', clrW);
+    wireBtn.addEventListener('pointerup', clrW); wireBtn.addEventListener('pointercancel', clrW); wireBtn.addEventListener('pointerleave', clrW);
   }
 
 
@@ -4865,6 +4904,7 @@
     let editLpFired = false;
     bEdit.addEventListener('pointerdown', () => {
       editLpFired = false;
+      if (document.documentElement.classList.contains('is-booting') || !_bootReadyAt || (Date.now() - _bootReadyAt) < 550) return;
       if (!state.editLongPressOnly || state.isEditMode) return;
       editLpTimer = setTimeout(() => {
         editLpTimer = null;
@@ -4879,10 +4919,11 @@
     bEdit.addEventListener('pointercancel', clrEditLp);
     bEdit.addEventListener('pointerleave', clrEditLp);
     bEdit.addEventListener('click', () => {
+      if (document.documentElement.classList.contains('is-booting') || !_bootReadyAt || (Date.now() - _bootReadyAt) < 550) return;
       if (editLpFired) { editLpFired = false; return; }
       if (state.editLongPressOnly && !state.isEditMode) {
         playSfx('tap');
-        showToast('誤爆ロック中：✂ 組版 を長押しで編集開始');
+        showToast('誤爆ロック中：組版 を長押しで編集開始');
         return;
       }
       setEditMode(!state.isEditMode);
@@ -5614,6 +5655,7 @@
     syncUndoUi();
     renderBoard(false);
     document.documentElement.classList.remove('is-booting');
+    _bootReadyAt = Date.now();
     if (typeof updateBulletinStrip === 'function') updateBulletinStrip();
     if (typeof updateScrapbookButtonLabel === 'function') updateScrapbookButtonLabel();
     if (typeof renderSealedAppsVaultList === 'function') renderSealedAppsVaultList();

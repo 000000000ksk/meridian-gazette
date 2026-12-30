@@ -28,8 +28,8 @@
   } catch (e) {}
 })();
 </script>
-<style>html.is-booting .shell{opacity:0;pointer-events:none} .shell{transition:opacity .08s ease-out}</style>
-<script>document.documentElement.classList.add("is-booting");setTimeout(function(){document.documentElement.classList.remove("is-booting");},350);</script>
+<style>html.is-booting,html.is-booting body,html.is-booting .shell{pointer-events:none!important} html.is-booting .shell{opacity:0} .shell{transition:opacity .08s ease-out}</style>
+<script>document.documentElement.classList.add("is-booting");setTimeout(function(){document.documentElement.classList.remove("is-booting");},1800);</script>
 </head>
 <body data-edition="prophet" data-font="prophet" data-substrate="newsprint">
 <!-- v15: Subtle Hairline Rule Engraving Filter (Typography stays razor-sharp) -->
@@ -248,7 +248,7 @@
 <div class="sheet-backdrop" id="tunerSheet" aria-hidden="true">
   <div class="sheet-panel" role="dialog" aria-label="Tuner">
     <div class="sheet-header">
-      <h2 class="sheet-title">PRESS MECHANISM · 機構と銘柄 · v70</h2>
+      <h2 class="sheet-title">PRESS MECHANISM · 機構と銘柄 · v72</h2>
       <button class="sheet-close" id="closeTuner" type="button">Close</button>
     </div>
     <div class="sheet-tabs">

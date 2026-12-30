@@ -33,6 +33,7 @@ import java.io.FileInputStream
 import java.net.URLDecoder
 
 class MainActivity : AppCompatActivity() {
+    @Volatile private var isWebReady = false
 
     private lateinit var webView: WebView
     private lateinit var bridge: MeridianBridge
@@ -92,7 +93,7 @@ class MainActivity : AppCompatActivity() {
         callback.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -273,7 +274,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        webView.setOnTouchListener { _, _ -> !isWebReady }
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                view?.postDelayed({ isWebReady = true }, 180L)
+            }
+
             override fun shouldInterceptRequest(
                 view: WebView,
                 request: WebResourceRequest
@@ -316,12 +323,14 @@ class MainActivity : AppCompatActivity() {
             })
         } catch (_: Throwable) {}
         val bootPrefs = getSharedPreferences("meridian_boot", Context.MODE_PRIVATE)
-        val cacheEpoch = 70
+        val cacheEpoch = 72
         if (bootPrefs.getInt("cache_epoch", 0) != cacheEpoch) {
             webView.clearCache(true)
             bootPrefs.edit().putInt("cache_epoch", cacheEpoch).apply()
         }
+        isWebReady = false
         webView.loadUrl("https://appassets.androidplatform.net/assets/meridian/index.html")
+        webView.postDelayed({ isWebReady = true }, 2500L)
 
         val pkgFilter = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
