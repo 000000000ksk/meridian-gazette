@@ -26,6 +26,10 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -34,6 +38,9 @@ import java.net.URLDecoder
 
 class MainActivity : AppCompatActivity() {
     @Volatile private var isWebReady = false
+    @Volatile private var immersiveNavEnabled = false
+    private var lastInsetTopDp = 0
+    private var lastInsetBottomDp = 0
 
     private lateinit var webView: WebView
     private lateinit var bridge: MeridianBridge
@@ -101,6 +108,9 @@ class MainActivity : AppCompatActivity() {
         val bootPrefsEarly = getSharedPreferences("meridian_boot", Context.MODE_PRIVATE)
         val initialPaper = bootPrefsEarly.getInt("last_theme_bg", Color.parseColor("#E6DCC3"))
         window.decorView.setBackgroundColor(initialPaper)
+        applySystemBarAppearance(initialPaper)
+        immersiveNavEnabled = bootPrefsEarly.getBoolean("immersive_nav", false)
+        applyImmersiveNav(immersiveNavEnabled)
 
         bridge = MeridianBridge(
             context = this,
@@ -108,6 +118,7 @@ class MainActivity : AppCompatActivity() {
                 try { bootPrefsEarly.edit().putInt("last_theme_bg", colorInt).apply() } catch (_: Throwable) {}
                 runOnUiThread {
                     window.decorView.setBackgroundColor(colorInt)
+                    applySystemBarAppearance(colorInt)
                     if (::webView.isInitialized) webView.setBackgroundColor(Color.TRANSPARENT)
                 }
             },
@@ -127,6 +138,12 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     try { calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR) } catch (_: Throwable) {}
                 }
+            },
+            onImmersiveNavChanged = { enabled ->
+                try { bootPrefsEarly.edit().putBoolean("immersive_nav", enabled).apply() } catch (_: Throwable) {}
+                runOnUiThread {
+                    applyImmersiveNav(enabled)
+                }
             }
         )
         handleShareIntent(intent, pushImmediately = false)
@@ -134,6 +151,20 @@ class MainActivity : AppCompatActivity() {
         webView = WebView(this)
         webView.setBackgroundColor(Color.TRANSPARENT)
         setContentView(webView)
+        ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
+            try {
+                val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                val density = resources.displayMetrics.density.coerceAtLeast(1f)
+                val topDp = Math.round(bars.top / density)
+                val bottomDp = if (immersiveNavEnabled) 0 else Math.round(bars.bottom / density)
+                if (topDp != lastInsetTopDp || bottomDp != lastInsetBottomDp) {
+                    lastInsetTopDp = topDp
+                    lastInsetBottomDp = bottomDp
+                    pushInsetsToWeb()
+                }
+            } catch (_: Throwable) {}
+            insets
+        }
 
         val makeIconHandler = { hatched: Boolean ->
             WebViewAssetLoader.PathHandler { path ->
@@ -278,6 +309,7 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                pushInsetsToWeb()
                 view?.postDelayed({ isWebReady = true }, 180L)
             }
 
@@ -323,7 +355,7 @@ class MainActivity : AppCompatActivity() {
             })
         } catch (_: Throwable) {}
         val bootPrefs = getSharedPreferences("meridian_boot", Context.MODE_PRIVATE)
-        val cacheEpoch = 72
+        val cacheEpoch = 73
         if (bootPrefs.getInt("cache_epoch", 0) != cacheEpoch) {
             webView.clearCache(true)
             bootPrefs.edit().putInt("cache_epoch", cacheEpoch).apply()
@@ -449,8 +481,60 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveNav(immersiveNavEnabled)
+        }
+    }
+
+    private fun applySystemBarAppearance(bgColorInt: Int) {
+        try {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            val lum = 0.299 * Color.red(bgColorInt) + 0.587 * Color.green(bgColorInt) + 0.114 * Color.blue(bgColorInt)
+            val isLight = lum > 140.0
+            val ctrl = WindowCompat.getInsetsController(window, window.decorView)
+            ctrl.isAppearanceLightStatusBars = isLight
+            ctrl.isAppearanceLightNavigationBars = isLight
+        } catch (_: Throwable) {}
+    }
+
+    private fun applyImmersiveNav(enabled: Boolean) {
+        immersiveNavEnabled = enabled
+        try {
+            val ctrl = WindowCompat.getInsetsController(window, window.decorView)
+            if (enabled) {
+                ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                ctrl.hide(WindowInsetsCompat.Type.navigationBars())
+            } else {
+                ctrl.show(WindowInsetsCompat.Type.navigationBars())
+            }
+            pushInsetsToWeb()
+        } catch (_: Throwable) {}
+    }
+
+    private fun pushInsetsToWeb() {
+        if (!::webView.isInitialized) return
+        val topPx = lastInsetTopDp
+        val bottomPx = if (immersiveNavEnabled) 0 else lastInsetBottomDp
+        runOnUiThread {
+            try {
+                webView.evaluateJavascript(
+                    "(function(){ var r=document.documentElement.style; r.setProperty('--android-inset-top','${topPx}px'); r.setProperty('--android-inset-bottom','${bottomPx}px'); })();",
+                    null
+                )
+            } catch (_: Throwable) {}
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        applyImmersiveNav(immersiveNavEnabled)
         if (::webView.isInitialized) {
             webView.evaluateJavascript(
                 "(function(){ if (window.meridianSyncAndroid) window.meridianSyncAndroid(); })();",

@@ -33,7 +33,8 @@ class MeridianBridge(
     private val context: Context,
     private val onThemeBgChanged: ((Int) -> Unit)? = null,
     private val onFetchComplete: ((String, String) -> Unit)? = null,
-    private val onRequestCalendarPermission: (() -> Unit)? = null
+    private val onRequestCalendarPermission: (() -> Unit)? = null,
+    private val onImmersiveNavChanged: ((Boolean) -> Unit)? = null
 ) {
 
     private val iconCache = ConcurrentHashMap<String, String>()
@@ -99,6 +100,11 @@ class MeridianBridge(
 
     @JavascriptInterface
     fun isNativeLauncher(): Boolean = true
+
+    @JavascriptInterface
+    fun setImmersiveNav(enabled: Boolean) {
+        onImmersiveNavChanged?.invoke(enabled)
+    }
 
     @JavascriptInterface
     fun setThemeBackground(colorStr: String) {

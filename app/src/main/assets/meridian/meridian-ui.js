@@ -5018,6 +5018,24 @@
       btnAutoHome.classList.toggle('is-active', on);
       btnAutoHome.textContent = `表紙の時間帯自動切替: ${on ? 'ON' : 'OFF'}`;
     }
+    const btnImmNav = document.getElementById('btnToggleImmersiveNav');
+    if (btnImmNav) {
+      const on = Boolean(state.immersiveNav);
+      btnImmNav.classList.toggle('is-active', on);
+      btnImmNav.textContent = `ナビバー自動収納: ${on ? 'ON' : 'OFF'}`;
+    }
+    if (HAS_ANDROID_BRIDGE && typeof window.AndroidBridge.setImmersiveNav === 'function') {
+      try { window.AndroidBridge.setImmersiveNav(Boolean(state.immersiveNav)); } catch (_) {}
+    }
+    const dockPos = state.dockPosition || 'auto';
+    document.body.classList.toggle('dock-side', dockPos === 'side');
+    document.body.classList.toggle('dock-auto-side', dockPos === 'auto');
+    const btnDockPos = document.getElementById('btnCycleDockPos');
+    if (btnDockPos) {
+      const dockLabels = { auto: '操作ドック: 自動', side: '操作ドック: 右端縦', bottom: '操作ドック: 下端' };
+      btnDockPos.classList.toggle('is-active', dockPos !== 'bottom');
+      btnDockPos.textContent = dockLabels[dockPos] || '操作ドック: 自動';
+    }
     document.documentElement.style.setProperty('--bleed-opacity', (state.bleed / 100).toFixed(3));
 
     document.body.classList.toggle('is-instant', state.mech === 'instant');
@@ -5867,6 +5885,26 @@
     state.editLongPressOnly = !state.editLongPressOnly;
     saveState(); syncVisualTheme(); playSfx('snap');
     showToast(state.editLongPressOnly ? '組版誤爆ロックをONにしました（長押しで編集開始）' : '組版誤爆ロックをOFFにしました');
+  });
+  const btnImmNavToggle = document.getElementById('btnToggleImmersiveNav');
+  if (btnImmNavToggle) btnImmNavToggle.addEventListener('click', () => {
+    state.immersiveNav = !state.immersiveNav;
+    saveState();
+    syncVisualTheme();
+    playSfx('tap');
+    showToast(state.immersiveNav ? '下部ナビバー自動収納をONにしました（下端スワイプで一時表示）' : '下部ナビバーを常時表示に戻しました');
+  });
+  const btnDockPosToggle = document.getElementById('btnCycleDockPos');
+  if (btnDockPosToggle) btnDockPosToggle.addEventListener('click', () => {
+    const order = ['auto', 'side', 'bottom'];
+    const cur = state.dockPosition || 'auto';
+    state.dockPosition = order[(order.indexOf(cur) + 1) % order.length];
+    saveState();
+    syncVisualTheme();
+    renderBoard(false);
+    playSfx('tap');
+    const msg = { auto: '操作ドック: 自動（タブレット幅で右端へ退避）', side: '操作ドック: 右端縦バーに固定', bottom: '操作ドック: 下端に固定' };
+    showToast(msg[state.dockPosition]);
   });
   const btnAutoHomeToggle = document.getElementById('btnToggleAutoHomeFolio');
   if (btnAutoHomeToggle) btnAutoHomeToggle.addEventListener('click', () => {

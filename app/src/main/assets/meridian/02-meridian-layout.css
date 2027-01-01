@@ -3607,3 +3607,98 @@
   align-items: center;
   justify-content: center;
 }
+
+/* =========================================================
+   v73: TABLET / HYPEROS NAV-BAR ADAPTATION (Edge-to-Edge Insets + Side Dock)
+   ========================================================= */
+.shell {
+  padding-top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px), 6px);
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 5px);
+}
+.edit-bar {
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 5px) + 46px);
+}
+.toast {
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 8px) + 54px);
+}
+body.is-edit-mode .toast {
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 8px) + 102px);
+}
+
+body.dock-side .shell {
+  padding-right: calc(max(env(safe-area-inset-right, 0px), 8px) + 54px);
+}
+body.dock-side .press-dock {
+  position: fixed;
+  right: max(env(safe-area-inset-right, 0px), 6px);
+  top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px), 8px);
+  bottom: max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 8px);
+  width: 48px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 0 6px 5px;
+  border-top: none;
+  border-left: 3px double var(--rule-strong);
+  background: var(--paper);
+  z-index: 24;
+}
+body.dock-side .press-dock .press-btn {
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 46px;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 2px;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+body.dock-side .edit-bar {
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 8px) + 6px);
+}
+body.dock-side .toast {
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 8px) + 14px);
+}
+body.dock-side.is-edit-mode .toast {
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 8px) + 64px);
+}
+
+@media (min-width: 720px) {
+  body.dock-auto-side .shell {
+    padding-right: calc(max(env(safe-area-inset-right, 0px), 8px) + 54px);
+  }
+  body.dock-auto-side .press-dock {
+    position: fixed;
+    right: max(env(safe-area-inset-right, 0px), 6px);
+    top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px), 8px);
+    bottom: max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 8px);
+    width: 48px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 0 6px 5px;
+    border-top: none;
+    border-left: 3px double var(--rule-strong);
+    background: var(--paper);
+    z-index: 24;
+  }
+  body.dock-auto-side .press-dock .press-btn {
+    flex: 0 0 auto;
+    width: 100%;
+    min-height: 46px;
+    flex-direction: column;
+    gap: 3px;
+    padding: 5px 2px;
+    font-size: 9px;
+    letter-spacing: 0.04em;
+  }
+  body.dock-auto-side .edit-bar {
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 8px) + 6px);
+  }
+  body.dock-auto-side .toast {
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 8px) + 14px);
+  }
+  body.dock-auto-side.is-edit-mode .toast {
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px), 8px) + 64px);
+  }
+}
