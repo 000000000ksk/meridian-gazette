@@ -438,8 +438,9 @@
       if (!_appCtxTarget || !_appCtxTarget.item?.id) return;
       const appId = _appCtxTarget.item.id;
       closeAllSheets();
-      if (typeof openIndexSheet === 'function') openIndexSheet('apps');
+      if (typeof openIndexSheet === 'function') openIndexSheet('apps', true);
       if (typeof openAppEditor === 'function') openAppEditor(appId);
+      document.getElementById('appEditorPanel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
 
     document.getElementById('btnCtxHide')?.addEventListener('click', () => {

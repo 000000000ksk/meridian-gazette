@@ -131,6 +131,10 @@
     boardCoreRatios: {},
     editionPresets: [],
     recentApps: [],
+    showRecentApps: true,
+    immersiveNav: false,
+    dockPosition: 'auto',
+    rssLastDailyDate: '',
     indexAutoFocus: false,
     homeResetToFirst: true,
     mech: 'fractal', // fractal, roll-cascade, q-cascade, gc-roll
@@ -198,6 +202,10 @@
       if (typeof p.homeFolioNight === 'number' && p.homeFolioNight >= 0) state.homeFolioNight = p.homeFolioNight;
       if (typeof p.darkDimMedia === 'boolean') state.darkDimMedia = p.darkDimMedia;
       if (typeof p.editLongPressOnly === 'boolean') state.editLongPressOnly = p.editLongPressOnly;
+      if (typeof p.showRecentApps === 'boolean') state.showRecentApps = p.showRecentApps;
+      if (typeof p.immersiveNav === 'boolean') state.immersiveNav = p.immersiveNav;
+      if (typeof p.dockPosition === 'string' && ['auto', 'side', 'bottom'].includes(p.dockPosition)) state.dockPosition = p.dockPosition;
+      if (typeof p.rssLastDailyDate === 'string') state.rssLastDailyDate = p.rssLastDailyDate;
       if (Array.isArray(p.hiddenApps)) state.hiddenApps = p.hiddenApps.filter(x => typeof x === 'string' && x.trim());
       if (Array.isArray(p.bookmarks)) state.bookmarks = p.bookmarks.filter(b => b && typeof b.depth === 'number' && Array.isArray(b.stack)).slice(0, 3);
       if (typeof p.lastBriefDate === 'string') state.lastBriefDate = p.lastBriefDate;
@@ -672,6 +680,10 @@
         homeFolioNight: state.homeFolioNight ?? 0,
         darkDimMedia: state.darkDimMedia !== false,
         editLongPressOnly: Boolean(state.editLongPressOnly),
+        showRecentApps: state.showRecentApps !== false,
+        immersiveNav: Boolean(state.immersiveNav),
+        dockPosition: state.dockPosition || 'auto',
+        rssLastDailyDate: state.rssLastDailyDate || '',
         agentWire: state.agentWire || null,
         appUsage: state.appUsage || {},
         subFolioRedirects: state.subFolioRedirects || {},

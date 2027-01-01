@@ -3971,7 +3971,11 @@
   function openSheet(id) { closeAllSheets(); document.getElementById(id).classList.add('is-open'); syncBoardMediaPlayback(); playSfx('tap'); }
   function closeAllSheets() {
     clearArmedConfirm();
-    document.querySelectorAll('.sheet-backdrop').forEach(s => s.classList.remove('is-open', 'is-peek', 'is-slider-peek', 'is-kb-open'));
+    document.querySelectorAll('.sheet-backdrop').forEach(s => {
+      s.classList.remove('is-open', 'is-peek', 'is-slider-peek', 'is-kb-open');
+      const pnl = s.querySelector('.sheet-panel');
+      if (pnl) { pnl.style.transition = ''; pnl.style.transform = ''; }
+    });
     const pk = document.getElementById('btnPeekMod');
     if (pk) pk.classList.remove('is-active');
     document.querySelectorAll('.sheet-body.is-kb-open').forEach(b => b.classList.remove('is-kb-open'));
@@ -4207,7 +4211,7 @@
       el.addEventListener('contextmenu', (ev) => {
         ev.preventDefault(); ev.stopPropagation();
         cancel();
-        trigger();
+        if (!lpFired) trigger();
       });
       return () => {
         if (lpFired) { lpFired = false; return true; }
@@ -4236,6 +4240,8 @@
         btn.innerHTML = iconUrl
           ? `<img class="mru-chip-icon" src="${iconUrl}" alt=""><span class="mru-chip-name">${escapeHtml(app.name)}</span>`
           : `<span class="mru-chip-glyph">${escapeHtml((app.glyph || 'A').slice(0, 2))}</span><span class="mru-chip-name">${escapeHtml(app.name)}</span>`;
+        const mImg = btn.querySelector('img.mru-chip-icon');
+        if (mImg) mImg.addEventListener('error', () => { const sp = document.createElement('span'); sp.className = 'mru-chip-glyph'; sp.textContent = (app.glyph || 'A').slice(0, 2); mImg.replaceWith(sp); }, { once: true });
         const wasLongPress = bindIndexLongPress(btn, app);
         btn.addEventListener('click', () => {
           if (wasLongPress()) return;
@@ -4262,6 +4268,8 @@
         ? `<img class="mru-chip-icon" src="${iconUrl}" alt="" loading="lazy">`
         : `<span class="classified-glyph">${escapeHtml(app.glyph)}</span>`;
       card.innerHTML = `${glyphHtml}<span class="classified-meta"><span class="classified-name">${escapeHtml(app.name)}${bTag}</span><span class="classified-cat">${escapeHtml(app.cat || 'APP')}</span></span>`;
+      const cImg = card.querySelector('img.mru-chip-icon');
+      if (cImg) cImg.addEventListener('error', () => { const sp = document.createElement('span'); sp.className = 'classified-glyph'; sp.textContent = (app.glyph || 'A').slice(0, 2); cImg.replaceWith(sp); }, { once: true });
       const wasLongPress = bindIndexLongPress(card, app);
       card.addEventListener('click', () => {
         if (wasLongPress()) return;
@@ -4899,7 +4907,7 @@
     if (foliosEl) foliosEl.style.display = t === 'folios' ? 'flex' : 'none';
   }
 
-  function openIndexSheet(initialTab = 'apps') {
+  function openIndexSheet(initialTab = 'apps', skipAutoFocus = false) {
     if (HAS_ANDROID_BRIDGE && (!_androidAppsLoaded || !APP_CATALOG.some(a => a && a.pkg))) {
       syncAndroidInstalledApps(true);
     }
@@ -4910,7 +4918,7 @@
     renderFolioTree();
     activateIndexTab(initialTab);
     openSheet('indexSheet');
-    if (initialTab !== 'folios' && state.indexAutoFocus && inp) setTimeout(() => inp.focus(), 120);
+    if (!skipAutoFocus && initialTab !== 'folios' && state.indexAutoFocus && inp) setTimeout(() => inp.focus(), 120);
   }
 
   // v13: EXTRA WIRE Live Activity Mechanical Timer (5:00 default)
@@ -5003,7 +5011,64 @@
   document.getElementById('closeIndex').addEventListener('click', closeAllSheets);
   document.getElementById('closeMod').addEventListener('click', closeAllSheets);
   document.getElementById('closeViewer').addEventListener('click', closeViewer);
-  document.querySelectorAll('.sheet-backdrop').forEach(bd => bd.addEventListener('click', (e) => { if (e.target === bd) closeAllSheets(); }));
+  document.querySelectorAll('.sheet-backdrop').forEach(bd => {
+    bd.addEventListener('click', (e) => { if (e.target === bd) closeAllSheets(); });
+    if (bd.id === 'cropSheet') return;
+    const panel = bd.querySelector('.sheet-panel');
+    if (!panel) return;
+    let sSwipe = null;
+    const isSheetInput = (t) => Boolean(t && t.closest && t.closest('input, textarea, select'));
+    bd.addEventListener('touchstart', (e) => {
+      if (!bd.classList.contains('is-open') || e.touches.length !== 1) { sSwipe = null; return; }
+      if (isSheetInput(e.target)) { sSwipe = null; return; }
+      const t = e.touches[0];
+      const bodyEl = bd.querySelector('.sheet-body');
+      const inHeader = Boolean(e.target && e.target.closest && e.target.closest('.sheet-header, .sheet-tabs')) || e.target === bd;
+      const atTop = inHeader || !bodyEl || bodyEl.scrollTop <= 2;
+      sSwipe = { x: t.clientX, y: t.clientY, dx: 0, dy: 0, t0: Date.now(), atTop, dragging: false };
+    }, { passive: true });
+    bd.addEventListener('touchmove', (e) => {
+      if (!sSwipe || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      sSwipe.dx = t.clientX - sSwipe.x;
+      sSwipe.dy = t.clientY - sSwipe.y;
+      if (!sSwipe.atTop) return;
+      if (sSwipe.dy > 12 && sSwipe.dy > Math.abs(sSwipe.dx) * 1.15) {
+        sSwipe.dragging = true;
+        e.preventDefault();
+        panel.style.transition = 'none';
+        const dragY = Math.min(260, sSwipe.dy * 0.78);
+        panel.style.transform = `translate3d(0, ${dragY.toFixed(1)}px, 0)`;
+      }
+    }, { passive: false });
+    const finishSheetSwipe = () => {
+      if (!sSwipe) return;
+      const s = sSwipe;
+      sSwipe = null;
+      panel.style.transition = '';
+      const dt = Date.now() - s.t0;
+      const isFlickDown = s.atTop && s.dy > Math.abs(s.dx) * 1.15 && (s.dy > 58 || (s.dy > 32 && dt < 280));
+      panel.style.transform = '';
+      if (isFlickDown) closeAllSheets();
+    };
+    bd.addEventListener('touchend', finishSheetSwipe, { passive: true });
+    bd.addEventListener('touchcancel', () => {
+      sSwipe = null;
+      panel.style.transition = '';
+      panel.style.transform = '';
+    }, { passive: true });
+    let sMouseY = null;
+    bd.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch' || e.button !== 0 || isSheetInput(e.target)) return;
+      const inHeader = Boolean(e.target && e.target.closest && e.target.closest('.sheet-header, .sheet-tabs')) || e.target === bd;
+      if (inHeader) sMouseY = e.clientY;
+    });
+    bd.addEventListener('pointerup', (e) => {
+      if (e.pointerType === 'touch') return;
+      if (sMouseY !== null && e.clientY - sMouseY > 56) closeAllSheets();
+      sMouseY = null;
+    });
+  });
 
   document.querySelectorAll('[data-tuner-tab]').forEach(tab => tab.addEventListener('click', () => {
     const t = tab.dataset.tunerTab;

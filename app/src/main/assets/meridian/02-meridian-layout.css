@@ -833,7 +833,7 @@
   .mru-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; margin: 2px 0 6px; }
   .mru-chip { appearance: none; border: 1.5px solid var(--rule-strong); background: var(--paper-card); color: var(--ink); min-height: 48px; padding: 4px 2px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer; overflow: hidden; }
   .mru-chip:active { background: var(--ink); color: var(--paper-card); }
-  .mru-chip-icon { width: 22px; height: 22px; object-fit: contain; image-rendering: auto; }
+  .mru-chip-icon { width: 22px; height: 22px; flex-shrink: 0; object-fit: contain; image-rendering: auto; }
   .mru-chip-glyph { font-family: var(--font-ornate); font-size: 15px; line-height: 1; }
   .mru-chip-name { font-family: var(--font-jp); font-size: 8.5px; font-weight: 700; max-width: 94%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .wx-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
