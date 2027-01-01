@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meridian-gazette-v73';
+const CACHE_NAME = 'meridian-gazette-v74';
 const ASSETS = [
   './',
   './index.html',

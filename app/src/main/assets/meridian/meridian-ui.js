@@ -4182,12 +4182,49 @@
       calcBox.classList.remove('is-shown');
     }
 
-    // Render MRU strip (Recent Type) when query is empty, excluding uninstalled apps
+    const bindIndexLongPress = (el, app) => {
+      let lpTimer = null, lpX = 0, lpY = 0, lpFired = false;
+      const cancel = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+      const trigger = () => {
+        lpFired = true;
+        playSfx('snap');
+        try { if (navigator.vibrate) navigator.vibrate(16); } catch (_) {}
+        if (typeof openAppContextMenu === 'function') openAppContextMenu(null, -1, app, app.pkg || '');
+      };
+      el.addEventListener('touchstart', (ev) => {
+        lpFired = false;
+        if (ev.touches.length !== 1) return;
+        lpX = ev.touches[0].clientX; lpY = ev.touches[0].clientY;
+        cancel();
+        lpTimer = setTimeout(() => { lpTimer = null; if (el.isConnected) trigger(); }, 440);
+      }, { passive: true });
+      el.addEventListener('touchmove', (ev) => {
+        if (!lpTimer || !ev.touches.length) return;
+        if (Math.hypot(ev.touches[0].clientX - lpX, ev.touches[0].clientY - lpY) > 10) cancel();
+      }, { passive: true });
+      el.addEventListener('touchend', cancel, { passive: true });
+      el.addEventListener('touchcancel', cancel, { passive: true });
+      el.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        cancel();
+        trigger();
+      });
+      return () => {
+        if (lpFired) { lpFired = false; return true; }
+        return false;
+      };
+    };
+
+    // Render MRU strip (Recent Type) when enabled & query is empty, excluding hidden/sealed/uninstalled apps
     const mruSec = document.getElementById('mruSection');
     const mruStrip = document.getElementById('mruStrip');
     if (mruSec && mruStrip) {
-      const validMru = !q && Array.isArray(state.recentApps)
-        ? state.recentApps.map(r => APP_CATALOG.find(a => (r.pkg && a.pkg === r.pkg) || (r.id && a.id === r.id) || (r.url && a.url === r.url))).filter(Boolean).slice(0, 6)
+      const showMru = state.showRecentApps !== false;
+      const validMru = (showMru && !q && Array.isArray(state.recentApps))
+        ? state.recentApps
+            .map(r => APP_CATALOG.find(a => (r.pkg && a.pkg === r.pkg) || (r.id && a.id === r.id) || (r.url && a.url === r.url)))
+            .filter(a => a && !isAppHidden(a))
+            .slice(0, 6)
         : [];
       mruSec.style.display = validMru.length ? '' : 'none';
       mruStrip.innerHTML = '';
@@ -4199,7 +4236,9 @@
         btn.innerHTML = iconUrl
           ? `<img class="mru-chip-icon" src="${iconUrl}" alt=""><span class="mru-chip-name">${escapeHtml(app.name)}</span>`
           : `<span class="mru-chip-glyph">${escapeHtml((app.glyph || 'A').slice(0, 2))}</span><span class="mru-chip-name">${escapeHtml(app.name)}</span>`;
+        const wasLongPress = bindIndexLongPress(btn, app);
         btn.addEventListener('click', () => {
+          if (wasLongPress()) return;
           closeAllSheets(); playSfx('musica', idx);
           recordRecentApp(app);
           if (launchNativeOrUrl(app.url, app.name, app.pkg)) return;
@@ -4218,12 +4257,14 @@
       card.type = 'button'; card.className = 'classified-card';
       const bCnt = app.pkg && androidBadges[app.pkg] ? androidBadges[app.pkg] : 0;
       const bTag = bCnt > 0 ? ` [${bCnt}]` : '';
-      card.innerHTML = `<span class="classified-glyph">${escapeHtml(app.glyph)}</span><span class="classified-meta"><span class="classified-name">${escapeHtml(app.name)}${bTag}</span><span class="classified-cat">${escapeHtml(app.cat || 'APP')}</span></span><span class="classified-edit-btn" title="URL・名称を編集">✎</span>`;
-      card.querySelector('.classified-edit-btn').addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openAppEditor(app.id);
-      });
+      const iconUrl = app.pkg ? getNativeCopperplateIcon(app.pkg) : '';
+      const glyphHtml = iconUrl
+        ? `<img class="mru-chip-icon" src="${iconUrl}" alt="" loading="lazy">`
+        : `<span class="classified-glyph">${escapeHtml(app.glyph)}</span>`;
+      card.innerHTML = `${glyphHtml}<span class="classified-meta"><span class="classified-name">${escapeHtml(app.name)}${bTag}</span><span class="classified-cat">${escapeHtml(app.cat || 'APP')}</span></span>`;
+      const wasLongPress = bindIndexLongPress(card, app);
       card.addEventListener('click', () => {
+        if (wasLongPress()) return;
         closeAllSheets(); playSfx('musica', idx);
         recordRecentApp(app);
         if (launchNativeOrUrl(app.url, app.name, app.pkg)) return;
@@ -4859,6 +4900,9 @@
   }
 
   function openIndexSheet(initialTab = 'apps') {
+    if (HAS_ANDROID_BRIDGE && (!_androidAppsLoaded || !APP_CATALOG.some(a => a && a.pkg))) {
+      syncAndroidInstalledApps(true);
+    }
     const inp = document.getElementById('telegraphInput');
     if (inp) inp.value = '';
     renderClassifiedDirectory('');
@@ -5035,6 +5079,18 @@
       const dockLabels = { auto: '操作ドック: 自動', side: '操作ドック: 右端縦', bottom: '操作ドック: 下端' };
       btnDockPos.classList.toggle('is-active', dockPos !== 'bottom');
       btnDockPos.textContent = dockLabels[dockPos] || '操作ドック: 自動';
+    }
+    const btnRecent = document.getElementById('btnToggleRecentApps');
+    if (btnRecent) {
+      const on = state.showRecentApps !== false;
+      btnRecent.classList.toggle('is-active', on);
+      btnRecent.textContent = `最近使用したアプリ欄: ${on ? 'ON' : 'OFF'}`;
+    }
+    const btnHid = document.getElementById('btnOpenHiddenApps');
+    if (btnHid) {
+      const hCnt = Array.isArray(state.hiddenApps) ? state.hiddenApps.length : 0;
+      btnHid.textContent = `非表示アプリ管理 (${hCnt})`;
+      btnHid.classList.toggle('is-active', hCnt > 0);
     }
     document.documentElement.style.setProperty('--bleed-opacity', (state.bleed / 100).toFixed(3));
 
@@ -5856,10 +5912,34 @@
   });
   const btnResetApps = document.getElementById('btnResetApps');
   if (btnResetApps) btnResetApps.addEventListener('click', (e) => {
+    if (HAS_ANDROID_BRIDGE) {
+      _lastNativePkgSig = '';
+      _androidAppsLoaded = false;
+      syncAndroidInstalledApps(true);
+      renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+      playSfx('snap');
+      showToast(`端末の全アプリを再読込しました（${APP_CATALOG.length}件）`);
+      return;
+    }
     if (!requireSecondTap(e.currentTarget, 'もう一度タップで目録を初期化', '注意：アプリ目録を標準へ戻します（もう一度タップで実行）')) return;
     APP_CATALOG = DEFAULT_APP_CATALOG.map(a => ({ ...a }));
     saveState(); renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
     showToast('アプリ目録を標準へ戻しました');
+  });
+  const btnRecentToggle = document.getElementById('btnToggleRecentApps');
+  if (btnRecentToggle) btnRecentToggle.addEventListener('click', () => {
+    state.showRecentApps = (state.showRecentApps === false);
+    saveState();
+    syncVisualTheme();
+    renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+    playSfx('tap');
+    showToast(state.showRecentApps ? '最近使用したアプリ欄を表示にしました' : '最近使用したアプリ欄を非表示にしました');
+  });
+  const btnOpenHidden = document.getElementById('btnOpenHiddenApps');
+  if (btnOpenHidden) btnOpenHidden.addEventListener('click', () => {
+    if (typeof renderHiddenAppsRestoreList === 'function') renderHiddenAppsRestoreList();
+    playSfx('tap');
+    openSheet('hiddenAppsSheet');
   });
 
   const btnIdxFocusToggle = document.getElementById('btnToggleIndexFocus');

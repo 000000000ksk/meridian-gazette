@@ -3,7 +3,9 @@ package com.meridian.gazette
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
+import android.os.Process
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
 import android.content.Intent
@@ -177,22 +179,39 @@ class MeridianBridge(
     @JavascriptInterface
     fun getInstalledApps(): String {
         val pm = context.packageManager
-        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
         val selfPkg = context.packageName
-        val resolved = pm.queryIntentActivities(mainIntent, 0)
         val seen = HashSet<String>()
         val list = ArrayList<Triple<String, String, String>>()
 
-        for (ri in resolved) {
-            val pkg = ri.activityInfo?.packageName ?: continue
-            if (pkg == selfPkg || !seen.add(pkg)) continue
-            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty()
-            if (label.isEmpty()) continue
-            val glyph = label.first().uppercaseChar().toString()
-            list.add(Triple(label, pkg, glyph))
-        }
+        // 1) Primary: LauncherApps API (matches Android system launcher list completely)
+        try {
+            val la = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+            val activities = la?.getActivityList(null, Process.myUserHandle()).orEmpty()
+            for (info in activities) {
+                val pkg = info.applicationInfo?.packageName ?: info.componentName?.packageName ?: continue
+                if (pkg == selfPkg || !seen.add(pkg)) continue
+                val label = info.label?.toString()?.trim().orEmpty()
+                if (label.isEmpty()) continue
+                val glyph = label.first().uppercaseChar().toString()
+                list.add(Triple(label, pkg, glyph))
+            }
+        } catch (_: Throwable) {}
+
+        // 2) Supplement: queryIntentActivities with MATCH_ALL for any remaining launcher intents
+        try {
+            val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val resolved = pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
+            for (ri in resolved) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == selfPkg || !seen.add(pkg)) continue
+                val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty()
+                if (label.isEmpty()) continue
+                val glyph = label.first().uppercaseChar().toString()
+                list.add(Triple(label, pkg, glyph))
+            }
+        } catch (_: Throwable) {}
 
         list.sortBy { it.first.lowercase() }
 

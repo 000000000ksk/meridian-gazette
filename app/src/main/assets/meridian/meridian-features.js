@@ -256,33 +256,36 @@
     return keys.some(k => state.hiddenApps.includes(k));
   }
   function renderHiddenAppsRestoreList() {
-    const sec = document.getElementById('hiddenAppsSection');
+    const hidden = Array.isArray(state.hiddenApps) ? state.hiddenApps : [];
+    const btnOpen = document.getElementById('btnOpenHiddenApps');
+    if (btnOpen) {
+      btnOpen.textContent = `非表示アプリ管理 (${hidden.length})`;
+      btnOpen.classList.toggle('is-active', hidden.length > 0);
+    }
+    if (typeof renderSealedAppsVaultList === 'function') renderSealedAppsVaultList();
     const listEl = document.getElementById('hiddenAppsList');
     const cntEl = document.getElementById('hiddenAppsCount');
-    if (!sec || !listEl) return;
-    const hidden = Array.isArray(state.hiddenApps) ? state.hiddenApps : [];
-    if (typeof renderSealedAppsVaultList === 'function') renderSealedAppsVaultList();
-    if (!hidden.length) {
-      sec.classList.add('is-hidden');
-      listEl.innerHTML = '';
-      return;
-    }
-    sec.classList.remove('is-hidden');
+    if (!listEl) return;
     if (cntEl) cntEl.textContent = `${hidden.length} APPS`;
     listEl.innerHTML = '';
+    if (!hidden.length) {
+      listEl.innerHTML = '<div style="font-size:12px;opacity:.7;padding:8px 2px">非表示にしているアプリはありません</div>';
+      return;
+    }
     hidden.forEach((key) => {
       const match = APP_CATALOG.find(a => a.pkg === key || a.id === key || a.name === key);
       const label = match ? match.name : key;
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'hidden-app-chip';
-      chip.textContent = `↺ ${label} を復帰`;
+      chip.textContent = `${label} を再表示`;
       chip.addEventListener('click', () => {
         state.hiddenApps = (state.hiddenApps || []).filter(k => k !== key);
         folioCacheRev++;
         saveState();
         renderBoard(false);
         renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+        renderHiddenAppsRestoreList();
         playSfx('snap');
         showToast(`「${label}」を再表示しました`);
       });
@@ -293,8 +296,8 @@
   var _appCtxTarget = null;
   function openAppContextMenu(node, rawIdx, item, itemPkg) {
     const sheet = document.getElementById('appCtxSheet');
-    if (!sheet || !node || !item) return;
-    _appCtxTarget = { node, rawIdx, item, itemPkg };
+    if (!sheet || !item) return;
+    _appCtxTarget = { node: node || null, rawIdx: typeof rawIdx === 'number' ? rawIdx : -1, item, itemPkg: itemPkg || item.pkg || '' };
     const titleEl = document.getElementById('appCtxTitle');
     const subEl = document.getElementById('appCtxSub');
     const notifBox = document.getElementById('appCtxNotif');
@@ -316,14 +319,22 @@
       }
     }
 
-    const arr = Array.isArray(node.config?.items) ? node.config.items : [];
+    const fromShelf = Boolean(node && Array.isArray(node.config?.items) && rawIdx >= 0);
+    const arr = fromShelf ? node.config.items : [];
+    const btnAddShelf = document.getElementById('btnCtxAddToShelf');
     const btnPrev = document.getElementById('btnCtxMovePrev');
     const btnNext = document.getElementById('btnCtxMoveNext');
+    const btnRem = document.getElementById('btnCtxRemove');
+    const btnEdit = document.getElementById('btnCtxEdit');
     const btnInfo = document.getElementById('btnCtxAppInfo');
     const btnUninst = document.getElementById('btnCtxUninstall');
-    if (btnPrev) btnPrev.disabled = !(rawIdx > 0);
-    if (btnNext) btnNext.disabled = !(rawIdx >= 0 && rawIdx < arr.length - 1);
-    const hasNativePkg = Boolean(itemPkg && HAS_ANDROID_BRIDGE);
+    if (btnAddShelf) btnAddShelf.style.display = fromShelf ? 'none' : '';
+    if (btnPrev) { btnPrev.style.display = fromShelf ? '' : 'none'; btnPrev.disabled = !(fromShelf && rawIdx > 0); }
+    if (btnNext) { btnNext.style.display = fromShelf ? '' : 'none'; btnNext.disabled = !(fromShelf && rawIdx < arr.length - 1); }
+    if (btnRem) btnRem.style.display = fromShelf ? '' : 'none';
+    if (btnEdit) btnEdit.style.display = (!fromShelf && item.id) ? '' : 'none';
+    const resolvedPkg = _appCtxTarget.itemPkg;
+    const hasNativePkg = Boolean(resolvedPkg && HAS_ANDROID_BRIDGE);
     if (btnInfo) btnInfo.disabled = !hasNativePkg;
     if (btnUninst) btnUninst.disabled = !hasNativePkg;
 
@@ -376,6 +387,61 @@
       showToast(`「${item.name || 'APP'}」をこの棚から外しました`, true);
     });
 
+    document.getElementById('btnCtxAddToShelf')?.addEventListener('click', () => {
+      if (!_appCtxTarget) return;
+      const { item, itemPkg } = _appCtxTarget;
+      const findFirstShelf = (n) => {
+        if (!n) return null;
+        if (!n.dir) return n.type === 'shelf' ? n : null;
+        return findFirstShelf(n.a) || findFirstShelf(n.b);
+      };
+      let shelfLeaf = null;
+      const curKey = typeof currentBoardKey === 'function' ? currentBoardKey() : String(state.depth || 0);
+      const curPrefix = curKey + '_';
+      Object.keys(state.layouts || {}).forEach(k => {
+        if (!shelfLeaf && k.startsWith(curPrefix)) shelfLeaf = findFirstShelf(state.layouts[k]);
+      });
+      if (!shelfLeaf) {
+        Object.keys(state.layouts || {}).forEach(k => {
+          if (!shelfLeaf) shelfLeaf = findFirstShelf(state.layouts[k]);
+        });
+      }
+      if (!shelfLeaf) {
+        showToast('追加先のシェルフ枠が見つかりません（組版からシェルフ枠を作成してください）');
+        return;
+      }
+      if (!shelfLeaf.config) shelfLeaf.config = {};
+      if (!Array.isArray(shelfLeaf.config.items)) shelfLeaf.config.items = [];
+      const exists = shelfLeaf.config.items.some(x => (itemPkg && x.pkg === itemPkg) || (item.id && x.id === item.id) || (item.url && x.url === item.url));
+      if (!exists) {
+        if (typeof pushLayoutUndo === 'function') pushLayoutUndo();
+        shelfLeaf.config.items.push({
+          id: item.id || ('app_' + Date.now().toString(36)),
+          glyph: item.glyph || (item.name || 'A').slice(0, 1),
+          name: item.name || 'APP',
+          cat: item.cat || '端末',
+          url: item.url || (itemPkg ? `android-app://${itemPkg}` : ''),
+          pkg: itemPkg || ''
+        });
+        folioCacheRev++;
+        saveState();
+        renderBoard(false);
+        playSfx('snap');
+        showToast(`「${item.name || 'APP'}」をシェルフに追加しました`);
+      } else {
+        showToast(`「${item.name || 'APP'}」はすでにシェルフにあります`);
+      }
+      closeAllSheets();
+    });
+
+    document.getElementById('btnCtxEdit')?.addEventListener('click', () => {
+      if (!_appCtxTarget || !_appCtxTarget.item?.id) return;
+      const appId = _appCtxTarget.item.id;
+      closeAllSheets();
+      if (typeof openIndexSheet === 'function') openIndexSheet('apps');
+      if (typeof openAppEditor === 'function') openAppEditor(appId);
+    });
+
     document.getElementById('btnCtxHide')?.addEventListener('click', () => {
       if (!_appCtxTarget) return;
       const { item, itemPkg } = _appCtxTarget;
@@ -388,8 +454,15 @@
       folioCacheRev++;
       saveState();
       renderBoard(false);
+      renderClassifiedDirectory(document.getElementById('telegraphInput')?.value || '');
+      renderHiddenAppsRestoreList();
       playSfx('snap');
-      showToast(`「${item.name || 'APP'}」を非表示にしました（索引下部から復帰可）`, true);
+      showToast(`「${item.name || 'APP'}」を非表示にしました（TUNERから復帰可）`, true);
+    });
+
+    document.getElementById('closeHiddenApps')?.addEventListener('click', closeAllSheets);
+    document.getElementById('hiddenAppsSheet')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeAllSheets();
     });
 
     document.getElementById('btnCtxAppInfo')?.addEventListener('click', () => {
