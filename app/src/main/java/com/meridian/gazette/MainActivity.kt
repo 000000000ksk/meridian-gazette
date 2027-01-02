@@ -8,11 +8,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.View
+import android.view.ViewTreeObserver
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.ServiceWorkerClient
@@ -40,12 +42,15 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var isWebReady = false
     @Volatile private var immersiveNavEnabled = false
     private var lastInsetTopDp = 0
-    private var lastInsetBottomDp = 0
+    private var rawInsetBottomDp = 0
+    private var lastImeBottomDp = 0
+    private var lastImeVisible = false
 
     private lateinit var webView: WebView
     private lateinit var bridge: MeridianBridge
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var packageReceiverRegistered = false
+    private var imeLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -151,20 +156,53 @@ class MainActivity : AppCompatActivity() {
         webView = WebView(this)
         webView.setBackgroundColor(Color.TRANSPARENT)
         setContentView(webView)
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
+        val updateImeFromInsetsOrFrame = { rootInsets: WindowInsetsCompat? ->
             try {
-                val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
                 val density = resources.displayMetrics.density.coerceAtLeast(1f)
-                val topDp = Math.round(bars.top / density)
-                val bottomDp = if (immersiveNavEnabled) 0 else Math.round(bars.bottom / density)
-                if (topDp != lastInsetTopDp || bottomDp != lastInsetBottomDp) {
+                val decor = window.decorView
+                var topDp = lastInsetTopDp
+                var rawBottomDp = rawInsetBottomDp
+                var insetsImePx = 0
+                var insetsImeVis = false
+                if (rootInsets != null) {
+                    val bars = rootInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+                    topDp = Math.round(bars.top / density)
+                    rawBottomDp = Math.round(bars.bottom / density)
+                    val ime = rootInsets.getInsets(WindowInsetsCompat.Type.ime())
+                    insetsImePx = ime.bottom
+                    insetsImeVis = rootInsets.isVisible(WindowInsetsCompat.Type.ime()) || ime.bottom > 0
+                }
+                val visRect = Rect()
+                decor.getWindowVisibleDisplayFrame(visRect)
+                val decorH = decor.height
+                val frameDiffPx = if (decorH > 0 && visRect.bottom > 0) (decorH - visRect.bottom).coerceAtLeast(0) else 0
+                val navBarPx = Math.round(rawBottomDp * density)
+                val fallbackImePx = if (frameDiffPx > navBarPx + Math.round(100f * density)) frameDiffPx else 0
+                val finalImePx = maxOf(insetsImePx, fallbackImePx)
+                val imeVisible = insetsImeVis || fallbackImePx > 0
+                val imeDp = if (imeVisible) Math.round(finalImePx / density) else 0
+                if (topDp != lastInsetTopDp || rawBottomDp != rawInsetBottomDp) {
                     lastInsetTopDp = topDp
-                    lastInsetBottomDp = bottomDp
+                    rawInsetBottomDp = rawBottomDp
                     pushInsetsToWeb()
                 }
+                if (imeDp != lastImeBottomDp || imeVisible != lastImeVisible) {
+                    lastImeBottomDp = imeDp
+                    lastImeVisible = imeVisible
+                    pushImeToWeb()
+                }
             } catch (_: Throwable) {}
-            insets
         }
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets ->
+            updateImeFromInsetsOrFrame(insets)
+            ViewCompat.onApplyWindowInsets(v, insets)
+        }
+        val glListener = ViewTreeObserver.OnGlobalLayoutListener {
+            updateImeFromInsetsOrFrame(ViewCompat.getRootWindowInsets(window.decorView))
+        }
+        imeLayoutListener = glListener
+        window.decorView.viewTreeObserver.addOnGlobalLayoutListener(glListener)
+        ViewCompat.requestApplyInsets(window.decorView)
 
         val makeIconHandler = { hatched: Boolean ->
             WebViewAssetLoader.PathHandler { path ->
@@ -310,6 +348,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pushInsetsToWeb()
+                pushImeToWeb()
                 view?.postDelayed({ isWebReady = true }, 180L)
             }
 
@@ -355,7 +394,7 @@ class MainActivity : AppCompatActivity() {
             })
         } catch (_: Throwable) {}
         val bootPrefs = getSharedPreferences("meridian_boot", Context.MODE_PRIVATE)
-        val cacheEpoch = 76
+        val cacheEpoch = 78
         if (bootPrefs.getInt("cache_epoch", 0) != cacheEpoch) {
             webView.clearCache(true)
             bootPrefs.edit().putInt("cache_epoch", cacheEpoch).apply()
@@ -429,6 +468,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        imeLayoutListener?.let {
+            try { window.decorView.viewTreeObserver.removeOnGlobalLayoutListener(it) } catch (_: Throwable) {}
+        }
+        imeLayoutListener = null
         if (::bridge.isInitialized) bridge.shutdown()
         if (packageReceiverRegistered) {
             try { unregisterReceiver(packageReceiver) } catch (_: Throwable) {}
@@ -521,11 +564,25 @@ class MainActivity : AppCompatActivity() {
     private fun pushInsetsToWeb() {
         if (!::webView.isInitialized) return
         val topPx = lastInsetTopDp
-        val bottomPx = if (immersiveNavEnabled) 0 else lastInsetBottomDp
+        val bottomPx = if (immersiveNavEnabled) 0 else rawInsetBottomDp
         runOnUiThread {
             try {
                 webView.evaluateJavascript(
                     "(function(){ var r=document.documentElement.style; r.setProperty('--android-inset-top','${topPx}px'); r.setProperty('--android-inset-bottom','${bottomPx}px'); })();",
+                    null
+                )
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun pushImeToWeb() {
+        if (!::webView.isInitialized) return
+        val imePx = lastImeBottomDp
+        val visibleFlag = if (lastImeVisible) "true" else "false"
+        runOnUiThread {
+            try {
+                webView.evaluateJavascript(
+                    "(function(){ var r=document.documentElement.style; r.setProperty('--android-ime-bottom','${imePx}px'); if (window.meridianOnImeInsetsChanged) window.meridianOnImeInsetsChanged(${imePx}, ${visibleFlag}); })();",
                     null
                 )
             } catch (_: Throwable) {}

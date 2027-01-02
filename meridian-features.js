@@ -160,7 +160,7 @@
 
     const expr = q.startsWith('=') ? q.slice(1).trim() : q;
     if (expr && /^[0-9+\-*/().\s%]+$/.test(expr) && /[+\-*/%]/.test(expr)) {
-      const ans = evalSafeTelegraphMath(expr);
+      const ans = (typeof safeEvalMath === 'function') ? safeEvalMath(expr) : null;
       if (ans !== null) {
         const ansStr = String(Number(ans.toFixed(6)));
         const btn = document.createElement('button');
@@ -181,9 +181,12 @@
     }
 
     const ql = q.toLowerCase();
+    const visibleRecent = (state.showRecentApps !== false && Array.isArray(state.recentApps))
+      ? state.recentApps.filter(a => !isAppHidden(a))
+      : [];
     const list = ql
       ? APP_CATALOG.filter(a => !isAppHidden(a) && ((a.name || '').toLowerCase().includes(ql) || (a.pkg || '').toLowerCase().includes(ql) || (a.cat || '').toLowerCase().includes(ql))).slice(0, 10)
-      : (state.showRecentApps !== false && state.recentApps && state.recentApps.length ? state.recentApps.filter(a => !isAppHidden(a)) : APP_CATALOG.filter(a => !isAppHidden(a)).slice(0, 8));
+      : (visibleRecent.length ? visibleRecent : APP_CATALOG.filter(a => !isAppHidden(a)).slice(0, 8));
 
     if (!list.length) {
       concResults.innerHTML = `<div class="disp-empty">一致するアプリなし（EnterでWeb検索 / 先頭に + でメモ追記 / = で計算）</div>`;
@@ -258,6 +261,7 @@
   })();
   concInput?.addEventListener('input', (e) => renderConcordanceList(e.target.value));
   concInput?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') { closeConcordance(); return; }
     if (e.key === 'Enter' && concCurrentAction) { e.preventDefault(); concCurrentAction(); }
   });
@@ -726,7 +730,6 @@
       closeAllSheets();
     };
     document.getElementById('btnDismissBrief')?.addEventListener('click', dismiss);
-    sheet?.addEventListener('click', (e) => { if (e.target === sheet) dismiss(); });
     document.getElementById('btnOpenMorningBrief')?.addEventListener('click', () => openMorningBrief(true));
     document.getElementById('btnToggleMorningBrief')?.addEventListener('click', () => {
       state.morningBriefEnabled = (state.morningBriefEnabled === false);
@@ -1027,7 +1030,6 @@
         const line = [it.title, it.text, it.url].filter(Boolean).join(' — ').slice(0, 140);
         appendQuickTelegramNote(line);
         playSfx('snap');
-        showToast('電報メモに転記しました');
       });
       card.querySelector('[data-act="copy"]')?.addEventListener('click', () => {
         const body = [it.title, it.text, it.url].filter(Boolean).join('\n');
@@ -1090,6 +1092,8 @@
         closeAllSheets();
         playSfx('snap');
         showToast(r.count ? `AI日課に${r.count}件取り込みました` : 'AI日課の速報を更新しました');
+      } else {
+        showToast(r.reason === 'html' ? 'HTMLページのため取り込めませんでした' : 'AI日課への取り込みに失敗しました');
       }
     }
   });

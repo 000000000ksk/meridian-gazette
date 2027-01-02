@@ -464,8 +464,13 @@
       _phonoSeeking = false;
       applyClientX(e.clientX, true);
     };
+    const cancelSeek = (e) => {
+      if (!_phonoSeeking) return;
+      e.stopPropagation();
+      _phonoSeeking = false;
+    };
     prog.addEventListener('pointerup', endSeek);
-    prog.addEventListener('pointercancel', endSeek);
+    prog.addEventListener('pointercancel', cancelSeek);
     prog.addEventListener('click', (e) => e.stopPropagation());
   }
 
@@ -487,13 +492,15 @@
     const plates = document.querySelectorAll('[data-leaf-type="phonograph"]');
     if (!plates.length) return;
     const m = (HAS_ANDROID_BRIDGE && androidMediaState.active) ? androidMediaState : null;
+    let needsRebuild = false;
     plates.forEach(el => {
+      if (!m && el.dataset.phonoMode === 'demo') return;
       const tag = el.querySelector('.mod-folio-tag');
       const isCompactPhono = el.clientWidth > 0 && el.clientWidth < 165;
       if (tag) tag.textContent = (m && m.isPlaying) ? (isCompactPhono ? 'PLAY' : 'PLAYING') : (isCompactPhono ? 'IDLE' : 'STANDBY');
       const hasMain = !!el.querySelector('.phono-main');
       if ((!!m) !== hasMain) {
-        if (!state.isAnimating) renderBoard(false);
+        needsRebuild = true;
         return;
       }
       if (!m) return;
@@ -538,6 +545,10 @@
         }
       }
     });
+    if (needsRebuild && !state.isAnimating) {
+      renderBoard(false, { currentOnly: true });
+      return;
+    }
     const vPlay = document.getElementById('vPhPlay');
     if (vPlay && m) vPlay.textContent = m.isPlaying ? '❚❚' : '▶';
   }
@@ -614,6 +625,10 @@
   };
 
   window.meridianOnHomePress = () => {
+    const imeEl = document.getElementById('imeInputDock');
+    if (imeEl && imeEl.classList.contains('is-open') && typeof window.closeImeDock === 'function') { window.closeImeDock(true); return; }
+    const concEl = document.getElementById('concordanceOverlay');
+    if (concEl && concEl.classList.contains('is-open') && typeof closeConcordance === 'function') { closeConcordance(); return; }
     const cropEl = document.getElementById('cropSheet');
     if (cropEl && cropEl.classList.contains('is-open')) { closeCropModal(null); return; }
     if (viewer && viewer.classList.contains('is-open')) { closeViewer(); return; }
@@ -651,7 +666,7 @@
       }
       const sortMode = cfg.sortMode || 'default';
       if (sortMode === 'az') {
-        visEntries.sort((a, b) => String(a.item?.label || '').localeCompare(String(b.item?.label || ''), 'ja'));
+        visEntries.sort((a, b) => String(a.item?.name || a.item?.label || '').localeCompare(String(b.item?.name || b.item?.label || ''), 'ja'));
       } else if (sortMode === 'freq') {
         const usage = (state.appUsage && typeof state.appUsage === 'object') ? state.appUsage : {};
         const getCnt = (it) => {
@@ -668,7 +683,7 @@
         head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'RULED SHELF')}</span><span class="mod-head-tools"><button type="button" class="mod-head-mini-btn" title="並び順を切替（標準 / A-Z / 頻度）">${sortLabel}</button><span class="mod-folio-tag">${items.length} ITEMS</span></span>`;
         head.querySelector('.mod-head-mini-btn')?.addEventListener('click', (e) => {
           e.stopPropagation();
-          if (state.editing) return;
+          if (state.isEditMode) return;
           const nextMap = { default: 'az', az: 'freq', freq: 'default' };
           cfg.sortMode = nextMap[cfg.sortMode || 'default'] || 'default';
           saveState();
@@ -679,14 +694,15 @@
       }
       const scroller = document.createElement('div');
       scroller.className = 'shelf-scroll';
-      const colCls = (cfg.colDensity === '4' || cfg.colDensity === '5') ? ` cols-${cfg.colDensity}` : '';
+      const colDenStr = String(cfg.colDensity || '');
+      const colCls = (colDenStr === '4' || colDenStr === '5') ? ` cols-${colDenStr}` : '';
       const sStyle = getShelfEffectiveStyle(cfg);
       const stage = document.createElement('div');
       stage.className = `shelf-stage h-${cfg.hAlign || 'right'} v-${cfg.vAlign || 'bottom'}${colCls} style-${sStyle}`;
       const sqBase = isMicro ? 34 : Math.max(40, Math.min(64, Number(cfg.sqSize) || 44));
       let colCount = 1;
-      if (cfg.colDensity === '4') colCount = 4;
-      else if (cfg.colDensity === '5') colCount = 5;
+      if (colDenStr === '4') colCount = 4;
+      else if (colDenStr === '5') colCount = 5;
       else {
         const innerW = Math.max(44, (w || 160) - 14);
         const gapPx = 5;
@@ -907,7 +923,7 @@
         head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.title || 'TELEGRAM · 三行電報')}</span><span class="mod-head-tools"><button type="button" class="mod-head-mini-btn" title="クリップボードから1タップ追記">CLIP</button><span class="mod-folio-tag">${remain}/${cfg.items.length}</span></span>`;
         head.querySelector('.mod-head-mini-btn')?.addEventListener('click', async (e) => {
           e.stopPropagation();
-          if (state.editing) return;
+          if (state.isEditMode) return;
           const clip = await readMeridianClipboardText();
           const line = String(clip || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
           if (!line) { showToast('クリップボードが空です'); return; }
@@ -1193,14 +1209,15 @@
     }
 
     if (node.type === 'phonograph') {
+      const m = (HAS_ANDROID_BRIDGE && androidMediaState.active) ? androidMediaState : (cfg.demoTrack && cfg.demoTrack.active ? cfg.demoTrack : null);
+      leafEl.dataset.phonoMode = (HAS_ANDROID_BRIDGE && androidMediaState.active) ? 'live' : (m ? 'demo' : 'idle');
       if (!isMicro) {
         const head = document.createElement('div'); head.className = 'mod-head';
         const phK = w < 165 ? 'PHONO' : 'PHONOGRAPH';
-        const phT = androidMediaState.active && androidMediaState.isPlaying ? (w < 165 ? 'PLAY' : 'PLAYING') : (w < 165 ? 'IDLE' : 'STANDBY');
+        const phT = (m && m.isPlaying) ? (w < 165 ? 'PLAY' : 'PLAYING') : (w < 165 ? 'IDLE' : 'STANDBY');
         head.innerHTML = `<span class="mod-kicker is-banner">${phK}</span><span class="mod-folio-tag">${phT}</span>`;
         leafEl.appendChild(head);
       }
-      const m = (HAS_ANDROID_BRIDGE && androidMediaState.active) ? androidMediaState : (cfg.demoTrack && cfg.demoTrack.active ? cfg.demoTrack : null);
       const wrap = document.createElement('div'); wrap.className = 'phono-wrap';
       if (!m) {
         const idle = document.createElement('div'); idle.className = 'phono-idle';
@@ -1425,15 +1442,18 @@
       return;
     }
 
-    if (isMicro) { leafEl.innerHTML = `<div style="font-weight:700;font-size:11px">${escapeHtml((cfg.headlineJp || '記事').slice(0, 7))}</div>`; return; }
+    if (isMicro) { leafEl.innerHTML = `<div style="font-weight:700;font-size:11px">${escapeHtml((cfg.headline || cfg.headlineJp || '記事').slice(0, 7))}</div>`; return; }
     const head = document.createElement('div'); head.className = 'mod-head';
     const rssItems = Array.isArray(cfg.rssItems) && cfg.rssItems.length > 1 ? cfg.rssItems : null;
       const rssIdx = rssItems ? Math.max(0, Math.min(rssItems.length - 1, cfg.rssIdx || 0)) : 0;
       const curRssItem = rssItems ? rssItems[rssIdx] : null;
       const curAge = (typeof formatRssAge === 'function') ? formatRssAge((curRssItem && curRssItem.pubDateMs) || cfg.pubDateMs || 0) : '';
+      const curArtLink = (curRssItem && curRssItem.link) || cfg.link || '';
+      const hasFullCached = Boolean(curArtLink && typeof ArticleVault !== 'undefined' && ArticleVault.has(curArtLink));
+      const fullBadgeHtml = hasFullCached ? `<span class="art-full-badge" title="全文キャッシュ済">FULL</span>` : '';
       const refreshBtnHtml = cfg.rssUrl ? `<button class="rss-refresh-btn" type="button" title="最新記事へ更新">↻</button>` : '';
       if (rssItems) {
-        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'DISPATCH')}</span><span class="rss-pager">${curAge ? `<span class="art-age-tag">${escapeHtml(curAge)}</span>` : ''}<button class="rss-pg-btn" data-d="-1" type="button">‹</button><span>${rssIdx + 1}/${rssItems.length}</span><button class="rss-pg-btn" data-d="1" type="button">›</button>${refreshBtnHtml}</span>`;
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'DISPATCH')}${fullBadgeHtml}</span><span class="rss-pager">${curAge ? `<span class="art-age-tag">${escapeHtml(curAge)}</span>` : ''}<button class="rss-pg-btn" data-d="-1" type="button">‹</button><span>${rssIdx + 1}/${rssItems.length}</span><button class="rss-pg-btn" data-d="1" type="button">›</button>${refreshBtnHtml}</span>`;
         head.querySelectorAll('.rss-pg-btn').forEach(b => {
           b.addEventListener('pointerdown', (e) => e.stopPropagation());
           b.addEventListener('click', (e) => {
@@ -1441,16 +1461,18 @@
             const nextI = (rssIdx + Number(b.dataset.d) + rssItems.length) % rssItems.length;
             cfg.rssIdx = nextI;
             cfg.headline = rssItems[nextI].title;
-            cfg.body = rssItems[nextI].desc || cfg.body;
+            cfg.body = rssItems[nextI].desc || '';
             cfg.link = rssItems[nextI].link || '';
             cfg.imageUrl = rssItems[nextI].imageUrl || '';
             cfg.siteIconUrl = rssItems[nextI].siteIconUrl || cfg.siteIconUrl || '';
             cfg.pubDateMs = rssItems[nextI].pubDateMs || 0;
-            scheduleSaveState(150); renderBoard(false, { currentOnly: true }); playSfx('tap');
+            scheduleSaveState(150); renderBoard(false, { currentOnly: true });
+            if (typeof scheduleArticlePrefetch === 'function') scheduleArticlePrefetch(rssItems, nextI);
+            playSfx('tap');
           });
         });
       } else {
-        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'DISPATCH')}</span><span class="rss-pager">${curAge ? `<span class="art-age-tag">${escapeHtml(curAge)}</span>` : `<span class="mod-folio-tag">P.${state.depth + 1}</span>`}${refreshBtnHtml}</span>`;
+        head.innerHTML = `<span class="mod-kicker is-banner">${escapeHtml(cfg.kicker || 'DISPATCH')}${fullBadgeHtml}</span><span class="rss-pager">${curAge ? `<span class="art-age-tag">${escapeHtml(curAge)}</span>` : `<span class="mod-folio-tag">P.${state.depth + 1}</span>`}${refreshBtnHtml}</span>`;
       }
       const refBtn = head.querySelector('.rss-refresh-btn');
       if (refBtn) {
@@ -1469,7 +1491,7 @@
       clipBtn.title = 'この記事を切り抜き帳に保存';
       clipBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (state.editing) return;
+        if (state.isEditMode) return;
         clipArticleToScrapbook(cfg.headline || '記事', cfg.body || '', cfg.link || cfg.feedUrl || '');
       });
       head.appendChild(clipBtn);
@@ -1713,6 +1735,7 @@
       };
       const onUp = () => {
         rule.removeEventListener('pointermove', onMove); rule.removeEventListener('pointerup', onUp); rule.removeEventListener('pointercancel', onUp);
+        invalidateFolioCache(currentBoardKey());
         saveState(); renderBoard(false);
       };
       rule.addEventListener('pointermove', onMove); rule.addEventListener('pointerup', onUp); rule.addEventListener('pointercancel', onUp);
@@ -1851,6 +1874,7 @@
           rule.className = 'core-resize-rule ' + (p.coreSplitVert ? 'is-v' : 'is-h');
           rule.title = 'ドラッグして黒い核のサイズを変更';
           let cDrag = null;
+          let cDragRaf = 0;
           rule.addEventListener('pointerdown', (ev) => {
             if (!state.isEditMode) return;
             ev.stopPropagation();
@@ -1858,21 +1882,31 @@
             pushLayoutUndo();
             const curSz = p.coreSplitVert ? p.w : p.h;
             const span = Math.max(120, p.coreSpan || (p.coreSplitVert ? W : H));
-            cDrag = { id: ev.pointerId, startPos: p.coreSplitVert ? ev.clientX : ev.clientY, startSz: curSz, span, vert: Boolean(p.coreSplitVert) };
+            cDrag = { id: ev.pointerId, startPos: p.coreSplitVert ? ev.clientX : ev.clientY, startSz: curSz, span, vert: Boolean(p.coreSplitVert), pendingRatio: null };
           });
           rule.addEventListener('pointermove', (ev) => {
             if (!cDrag || cDrag.id !== ev.pointerId) return;
             ev.stopPropagation();
             const delta = (cDrag.vert ? ev.clientX : ev.clientY) - cDrag.startPos;
             const newSz = cDrag.startSz - delta;
-            const newRatio = Math.max(0.08, Math.min(0.62, newSz / cDrag.span));
-            setBoardCoreRatio(newRatio);
-            renderBoard(false);
+            cDrag.pendingRatio = Math.max(0.08, Math.min(0.62, newSz / cDrag.span));
+            if (!cDragRaf) {
+              cDragRaf = requestAnimationFrame(() => {
+                cDragRaf = 0;
+                if (!cDrag || cDrag.pendingRatio === null) return;
+                setBoardCoreRatio(cDrag.pendingRatio);
+                renderBoard(false);
+              });
+            }
           });
           const endCoreDrag = (ev) => {
             if (!cDrag || cDrag.id !== ev.pointerId) return;
+            if (cDragRaf) { cancelAnimationFrame(cDragRaf); cDragRaf = 0; }
+            if (cDrag.pendingRatio !== null) setBoardCoreRatio(cDrag.pendingRatio);
             cDrag = null;
+            invalidateFolioCache(currentBoardKey());
             saveState();
+            renderBoard(false);
             playSfx('snap');
           };
           rule.addEventListener('pointerup', endCoreDrag);
@@ -1951,9 +1985,11 @@
       if (folioDomCache.has(key)) folioDomCache.delete(key);
       folioDomCache.set(key, entry);
       if (folioDomCache.size > FOLIO_CACHE_MAX) {
-        const oldestKey = folioDomCache.keys().next().value;
-        if (oldestKey !== key && (!activeFolioEntry || oldestKey !== activeFolioEntry.key)) {
-          folioDomCache.delete(oldestKey);
+        for (const k of Array.from(folioDomCache.keys())) {
+          if (folioDomCache.size <= FOLIO_CACHE_MAX) break;
+          if (k !== key && (!activeFolioEntry || k !== activeFolioEntry.key)) {
+            folioDomCache.delete(k);
+          }
         }
       }
     }
@@ -2052,11 +2088,7 @@
           const key = boardKeyFor(t.depth, t.stack);
           const cached = folioDomCache.get(key);
           if (!cached || cached.rev !== folioCacheRev || cached.w !== Math.round(W) || cached.h !== Math.round(H)) {
-            const built = buildFolioEntry(t.depth, t.stack, W, H, false);
-            if (built.weathers.length) {
-              built.weathers.forEach(item => drawWeatherCurve(item.canvas, item.seed, null, item.hpa));
-              built.weathersDrawn = true;
-            }
+            buildFolioEntry(t.depth, t.stack, W, H, false);
           }
           if (i + 1 < targets.length) {
             prewarmTimer = setTimeout(() => runIdle(() => warmOne(i + 1)), 90);
@@ -2092,6 +2124,8 @@
     if (fromCache) {
       syncEntryBadgesIfNeeded(entry);
       if (entry.el.querySelector('[data-leaf-type="phonograph"]')) refreshPhonographWidgetsInPlace();
+      if (entry.el.querySelector('[data-leaf-type="dispatch"]') && typeof refreshDispatchWidgetsInPlace === 'function') refreshDispatchWidgetsInPlace();
+      if (entry.el.querySelector('[data-leaf-type="gauge"]') && typeof refreshGaugeWidgetsInPlace === 'function') refreshGaugeWidgetsInPlace();
       if (entry.clocks.length || entry.el.querySelector('[data-live-clock]')) updateLiveClocks();
     }
     const _vd = document.getElementById('valDensity');
@@ -2426,7 +2460,10 @@
       playSfx('tap');
       return;
     }
+    if (viewerCloseTimer) { clearTimeout(viewerCloseTimer); viewerCloseTimer = null; }
+    const myViewerSeq = ++viewerOpenSeq;
     runPythagoraAndCascade(originEl, () => {
+      if (myViewerSeq !== viewerOpenSeq) return;
       const cfg = node.config || {};
       const isPhoto = node.type === 'photo';
       viewer.classList.toggle('is-photo-mode', isPhoto);
@@ -2442,24 +2479,33 @@
         document.getElementById('viewerHint').textContent = 'タップでUI非表示 / 下部で印刷モード切替 / ↓で戻る';
         viewerContent.innerHTML = `<img id="viewerPhotoImg" class="viewer-photo-img flt-original" decoding="async" alt="">`;
         PhotoVault.resolveMedia(cfg.src || '', makeSpecimenDataUrl(cfg.seed || 0), (meta) => {
-          if (!meta || !meta.url) return;
+          if (myViewerSeq !== viewerOpenSeq || !meta || !meta.url) return;
           if (meta.isVideo) {
             viewerContent.innerHTML = `<video id="viewerPhotoImg" class="viewer-photo-video flt-original" autoplay loop muted playsinline></video>`;
             const v = document.getElementById('viewerPhotoImg');
             if (v) {
+              const replaceWithFallbackImg = (srcUrl) => {
+                if (myViewerSeq !== viewerOpenSeq) return;
+                viewerContent.innerHTML = `<img id="viewerPhotoImg" class="viewer-photo-img flt-original" decoding="async" alt="">`;
+                const fbImg = document.getElementById('viewerPhotoImg');
+                if (fbImg) fbImg.src = srcUrl;
+              };
               v.onerror = () => {
                 const fb = makeSpecimenDataUrl(cfg.seed || 0);
-                if (v.dataset.retriedVault === '1') { if (v.src !== fb) v.src = fb; return; }
+                if (v.dataset.retriedVault === '1') { replaceWithFallbackImg(fb); return; }
                 v.dataset.retriedVault = '1';
                 if (cfg.src && cfg.src.startsWith('idb://') && typeof PhotoVault.invalidate === 'function') {
                   PhotoVault.invalidate(cfg.src);
-                  PhotoVault.resolveMedia(cfg.src, fb, (m2) => { v.src = (m2 && m2.url) ? m2.url : fb; });
+                  PhotoVault.resolveMedia(cfg.src, fb, (m2) => {
+                    if (m2 && m2.url && m2.isVideo) { v.src = m2.url; }
+                    else { replaceWithFallbackImg((m2 && m2.url) ? m2.url : fb); }
+                  });
                 } else {
-                  v.src = fb;
+                  replaceWithFallbackImg(fb);
                 }
               };
+              v.src = meta.url; v.muted = true; v.play().catch(() => {});
             }
-            if (v) { v.src = meta.url; v.muted = true; v.play().catch(() => {}); }
           } else {
             const img = document.getElementById('viewerPhotoImg');
             if (img) img.src = meta.url;
@@ -2482,7 +2528,8 @@
       } else if (node.type === 'app') {
         document.getElementById('viewerKicker').textContent = 'APPLICATION';
         document.getElementById('viewerHint').textContent = '↓フリックで戻る';
-        viewerContent.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:54vh;gap:14px;text-align:center;"><div class="sq-tile" style="--sq-size:84px"><span class="sq-tile-glyph">${escapeHtml(cfg.glyph || 'A')}</span></div><h2 style="font-family:var(--font-wood);font-size:26px;margin:0">${escapeHtml(cfg.name || 'APP')}</h2>${cfg.url ? `<a class="action-btn primary" href="${escapeAttr(cfg.url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;padding:10px 20px;">リンクを開く ↗</a>` : ''}</div>`;
+        const safeAppHref = (cfg.url && /^(?:https?:|mailto:|tel:)/i.test(String(cfg.url).trim())) ? String(cfg.url).trim() : '';
+        viewerContent.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:54vh;gap:14px;text-align:center;"><div class="sq-tile" style="--sq-size:84px"><span class="sq-tile-glyph">${escapeHtml(cfg.glyph || 'A')}</span></div><h2 style="font-family:var(--font-wood);font-size:26px;margin:0">${escapeHtml(cfg.name || 'APP')}</h2>${safeAppHref ? `<a class="action-btn primary" href="${escapeAttr(safeAppHref)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;padding:10px 20px;">リンクを開く ↗</a>` : ''}</div>`;
       } else if (node.type === 'clock') {
         document.getElementById('viewerKicker').textContent = 'CHRONOMETER · VOLVELLE';
         document.getElementById('viewerHint').textContent = '外周リングを指で回せます / ↓フリックで戻る';
@@ -2538,8 +2585,10 @@
           <div class="baro-readout"><span id="baroHrLbl">24:00 OBSERVATION</span><span id="baroValLbl">${escapeHtml(String(cfg.temp ?? 9))}°C · ${escapeHtml(String(cfg.hpa || '1018.4'))} hPa</span></div>
           <div class="baro-box" id="baroBox"><canvas id="viewerWxCanvas" style="width:100%;height:100%"></canvas></div>`;
         requestAnimationFrame(() => {
+          if (myViewerSeq !== viewerOpenSeq) return;
           const cv = document.getElementById('viewerWxCanvas');
           const box = document.getElementById('baroBox');
+          if (!cv || !box) return;
           const updateScrub = (ratio) => {
             const sp = drawInteractiveBarograph(cv, cfg.seed || 1, cfg.temp ?? 9, cfg.hpa || '1018.4', ratio);
             const hasLive = !!(state.liveWeather && Array.isArray(state.liveWeather.series24h) && state.liveWeather.series24h.length >= 6);
@@ -2767,25 +2816,83 @@
         viewerContent.appendChild(box);
       } else {
         document.getElementById('viewerKicker').textContent = cfg.kicker || 'BROADSHEET';
-        document.getElementById('viewerHint').textContent = '↓フリックで戻る';
-        const renderArtView = () => {
-          const rssItems = Array.isArray(cfg.rssItems) && cfg.rssItems.length > 1 ? cfg.rssItems : null;
-          const idx = rssItems ? Math.max(0, Math.min(rssItems.length - 1, cfg.rssIdx || 0)) : 0;
-          const curLink = (cfg.link && /^https?:/i.test(cfg.link)) ? cfg.link : '';
+        document.getElementById('viewerHint').textContent = '↓最上部からフリックで戻る';
+        let readerArtSeq = 0;
+        let readerImgHalftone = true;
+        const renderArtView = (loadedRec = null, loadState = 'idle') => {
+          const myArtSeq = ++readerArtSeq;
+          const allRssItems = Array.isArray(cfg.rssItems) && cfg.rssItems.length > 0 ? cfg.rssItems : null;
+          const rssItems = allRssItems && allRssItems.length > 1 ? allRssItems : null;
+          const idx = allRssItems ? Math.max(0, Math.min(allRssItems.length - 1, cfg.rssIdx || 0)) : 0;
+          const curItemV = allRssItems ? allRssItems[idx] : null;
+          const rawLink = normalizeWebUrl((curItemV && curItemV.link) || cfg.link || '');
+          const curLink = (rawLink && /^https?:/i.test(rawLink)) ? rawLink : '';
           const isEmptyArt = !(cfg.headline || '').trim() && !(cfg.headlineJp || '').trim() && !(cfg.body || '').trim();
-          const dispTitle = (cfg.headline || '').trim() || (isEmptyArt ? 'SILENT PRESS' : '');
+          const dispTitle = (curItemV && curItemV.title) || (cfg.headline || '').trim() || (isEmptyArt ? 'SILENT PRESS' : '');
           const dispSub = (cfg.headlineJp || '').trim() || (isEmptyArt ? '未記入の記事枠' : '');
-          const dispBody = (cfg.body || '').trim() || (isEmptyArt ? 'この記事枠にはまだ本文やRSSが設定されていません。下の「この枠を編集」から見出し・本文を記入するか、「枠UI → RSS自動見出し」でニュースを購読できます。' : '');
-          const curItemV = rssItems ? rssItems[idx] : null;
-          const curImgV = (curItemV && curItemV.imageUrl) || cfg.imageUrl || '';
+          const dispExcerpt = String((curItemV && curItemV.desc) || cfg.body || '').trim() || (isEmptyArt ? 'この記事枠にはまだ本文やRSSが設定されていません。下の「この枠を編集」から見出し・本文を記入するか、「枠UI → RSS自動見出し」でニュースを購読できます。' : '');
+
+          let fullRec = loadedRec;
+          if (!fullRec && curLink && typeof ArticleVault !== 'undefined') {
+            fullRec = ArticleVault.getSync(curLink);
+          }
+
+          const curImgV = (fullRec && fullRec.leadImage) || (curItemV && curItemV.imageUrl) || cfg.imageUrl || '';
           const curAgeV = (typeof formatRssAge === 'function') ? formatRssAge((curItemV && curItemV.pubDateMs) || cfg.pubDateMs || 0) : '';
-          const isLatinV = (typeof isLatinDominantText === 'function') && isLatinDominantText(`${dispTitle} ${dispBody}`);
+          const sampleText = fullRec && fullRec.blocks && fullRec.blocks.length
+            ? fullRec.blocks.slice(0, 3).map(b => b.text).join(' ')
+            : dispExcerpt;
+          const isLatinV = (typeof isLatinDominantText === 'function') && isLatinDominantText(`${dispTitle} ${sampleText}`);
           const translateUrl = curLink ? `https://translate.google.com/translate?sl=auto&tl=ja&u=${encodeURIComponent(curLink)}` : '';
+          const fontSizeKey = (state.readerFontSize === 'sm' || state.readerFontSize === 'lg') ? state.readerFontSize : 'md';
+
+          const buildBlocksHtml = (rec) => {
+            if (!rec || !Array.isArray(rec.blocks) || !rec.blocks.length) return '';
+            let firstParaMarked = false;
+            return rec.blocks.map(b => {
+              const t = escapeHtml(b.text || '');
+              if (b.type === 'h2') return `<h2 class="reader-h2">${t}</h2>`;
+              if (b.type === 'h3') return `<h3 class="reader-h3">${t}</h3>`;
+              if (b.type === 'quote') return `<blockquote class="reader-quote">${t}</blockquote>`;
+              if (b.type === 'li') return `<div class="reader-li">・${t}</div>`;
+              const cls = (!firstParaMarked && (b.text || '').length >= 24) ? (firstParaMarked = true, ' class="is-lead-para"') : '';
+              return `<p${cls}>${t}</p>`;
+            }).join('');
+          };
+
+          const hasFullBlocks = Boolean(fullRec && Array.isArray(fullRec.blocks) && fullRec.blocks.length && !fullRec.isPartial && (fullRec.plainLength || 0) >= 220);
+          const bodyInnerHtml = hasFullBlocks
+            ? buildBlocksHtml(fullRec)
+            : (fullRec && fullRec.blocks && fullRec.blocks.length
+                ? buildBlocksHtml(fullRec)
+                : `<p class="is-lead-para">${escapeHtml(dispExcerpt)}</p>`);
+
+          const statusHtml = (loadState === 'loading')
+            ? `<div class="reader-status-banner"><span>電信受信中（全文を取得しています）…</span></div>`
+            : '';
+          const fallbackHtml = (curLink && loadState !== 'loading' && (!fullRec || fullRec.isPartial || (fullRec.plainLength || 0) < 220))
+            ? `<div class="reader-fallback-box"><div class="reader-fallback-note">会員限定記事または動的描画ページのため、抜粋のみ表示しています。</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="reader-action-btn is-primary" id="vArtOpenFallback" type="button">元記事をブラウザで開く ↗</button><button class="reader-action-btn" id="vArtRetryFull" type="button">↻ 全文を再取得</button></div></div>`
+            : '';
+
           viewerContent.innerHTML = `
-            <h1 ${isLatinV ? 'lang="en"' : ''} style="font-family:${isLatinV ? 'var(--font-cond)' : 'var(--font-wood)'};font-size:${isLatinV ? '24px' : '26px'};line-height:1.18;margin:0 0 6px">${escapeHtml(dispTitle)}</h1>
-            ${(dispSub || curAgeV) ? `<h2 style="font-family:var(--font-jp);font-size:15px;margin:0 0 12px;border-bottom:2px double var(--rule-strong);padding-bottom:8px;display:flex;justify-content:space-between;align-items:baseline;gap:8px"><span>${escapeHtml(dispSub)}</span>${curAgeV ? `<span style="font-family:var(--font-cond);font-size:11px;color:var(--ink-muted)">${escapeHtml(curAgeV)}</span>` : ''}</h2>` : ''}
-            ${curImgV ? `<div style="margin:0 0 12px;border:1.5px solid var(--rule-strong);background:var(--paper-card);overflow:hidden;max-height:220px"><img src="${escapeHtml(curImgV)}" referrerpolicy="no-referrer" style="width:100%;max-height:220px;object-fit:cover;display:block;filter:grayscale(1) contrast(1.2)" onerror="this.parentElement.style.display='none'" /></div>` : ''}
-            <div ${isLatinV ? 'lang="en"' : ''} style="font-family:${isLatinV ? "Georgia, 'Times New Roman', serif" : 'var(--font-jp)'};font-size:${isLatinV ? '15px' : '14.5px'};line-height:${isLatinV ? '1.65' : '1.85'};text-align:${isLatinV ? 'left' : 'justify'};hyphens:${isLatinV ? 'auto' : 'none'};column-count:${window.innerWidth > 640 ? 2 : 1};column-gap:20px;column-rule:1px solid var(--rule)">${escapeHtml(dispBody)}</div>
+            <div class="reader-toolbar">
+              <div class="reader-size-group" role="group" aria-label="文字サイズ">
+                <button class="reader-size-btn${fontSizeKey === 'sm' ? ' is-active' : ''}" data-rsize="sm" type="button">小</button>
+                <button class="reader-size-btn${fontSizeKey === 'md' ? ' is-active' : ''}" data-rsize="md" type="button">中</button>
+                <button class="reader-size-btn${fontSizeKey === 'lg' ? ' is-active' : ''}" data-rsize="lg" type="button">大</button>
+              </div>
+              <div class="reader-actions-group">
+                <button class="reader-action-btn" id="vArtClip" type="button">切り抜き帳へ保存</button>
+                ${curLink ? `<button class="reader-action-btn is-primary" id="vArtOpenUrlTop" type="button">元記事を開く ↗</button>` : ''}
+              </div>
+            </div>
+            <h1 ${isLatinV ? 'lang="en"' : ''} style="font-family:${isLatinV ? 'var(--font-cond)' : 'var(--font-wood)'};font-size:${isLatinV ? '24px' : '25px'};line-height:1.22;margin:0 0 6px">${escapeHtml(dispTitle)}</h1>
+            ${(dispSub || curAgeV) ? `<h2 style="font-family:var(--font-jp);font-size:14px;margin:0 0 10px;border-bottom:2px double var(--rule-strong);padding-bottom:6px;display:flex;justify-content:space-between;align-items:baseline;gap:8px"><span>${escapeHtml(dispSub)}</span>${curAgeV ? `<span style="font-family:var(--font-cond);font-size:11px;color:var(--ink-muted)">${escapeHtml(curAgeV)}</span>` : ''}</h2>` : ''}
+            ${(fullRec && fullRec.byline) ? `<div class="reader-byline">${escapeHtml(fullRec.byline)}</div>` : ''}
+            ${curImgV ? `<figure class="reader-lead-figure"><div class="reader-lead-img-wrap"><img id="vReaderLeadImg" class="reader-lead-img${readerImgHalftone ? ' is-halftone' : ''}" src="${escapeAttr(curImgV)}" referrerpolicy="no-referrer" alt="" onerror="this.closest('figure').style.display='none'" /></div><figcaption class="reader-lead-caption"><span>PHOTOGRAVURE PLATE</span><button class="reader-lead-toggle" id="vReaderImgToggle" type="button">${readerImgHalftone ? '原画で表示' : '1bit網点で表示'}</button></figcaption></figure>` : ''}
+            <div class="reader-body size-${fontSizeKey}" ${isLatinV ? 'lang="en"' : ''} style="font-family:${isLatinV ? "Georgia, 'Times New Roman', serif" : 'var(--font-jp)'};text-align:${isLatinV ? 'left' : 'justify'};hyphens:${isLatinV ? 'auto' : 'none'}">${bodyInnerHtml}</div>
+            ${statusHtml}
+            ${fallbackHtml}
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--rule)">
               ${curLink ? `<button class="action-btn primary" id="vArtOpenUrl" type="button" style="width:auto;padding:8px 16px">元記事を読む ↗</button>` : ''}
               ${(curLink && isLatinV) ? `<button class="action-btn" id="vArtTranslateUrl" type="button" style="width:auto;padding:8px 14px">日本語訳で開く ↗</button>` : ''}
@@ -2793,11 +2900,56 @@
               ${cfg.rssUrl ? `<button class="action-btn" id="vArtRefresh" type="button" style="width:auto;padding:8px 12px">↻ この枠を更新</button>` : ''}
               <button class="action-btn" id="vArtEdit" type="button" style="width:auto;padding:8px 12px">この枠を編集</button>
             </div>`;
-          viewerContent.querySelector('#vArtOpenUrl')?.addEventListener('click', () => launchNativeOrUrl(curLink, dispTitle, ''));
+
+          viewerContent.querySelectorAll('.reader-size-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const sz = btn.dataset.rsize || 'md';
+              state.readerFontSize = sz;
+              saveState();
+              const bodyEl = viewerContent.querySelector('.reader-body');
+              if (bodyEl) {
+                bodyEl.classList.remove('size-sm', 'size-md', 'size-lg');
+                bodyEl.classList.add(`size-${sz}`);
+              }
+              viewerContent.querySelectorAll('.reader-size-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+              playSfx('tap');
+            });
+          });
+          viewerContent.querySelector('#vReaderImgToggle')?.addEventListener('click', (e) => {
+            readerImgHalftone = !readerImgHalftone;
+            const img = viewerContent.querySelector('#vReaderLeadImg');
+            if (img) img.classList.toggle('is-halftone', readerImgHalftone);
+            e.currentTarget.textContent = readerImgHalftone ? '原画で表示' : '1bit網点で表示';
+            playSfx('snap');
+          });
+          viewerContent.querySelector('#vArtClip')?.addEventListener('click', () => {
+            const clipBody = (fullRec && fullRec.blocks && fullRec.blocks.length)
+              ? fullRec.blocks.map(b => b.text).join('\n\n').slice(0, 1200)
+              : dispExcerpt;
+            if (typeof clipArticleToScrapbook === 'function') {
+              clipArticleToScrapbook(dispTitle, clipBody, curLink);
+            } else if (typeof addScrapbookItem === 'function') {
+              addScrapbookItem(dispTitle, clipBody, curLink);
+              showToast('切り抜き帳に保存しました');
+            }
+            playSfx('snap');
+          });
+          const openOrigin = () => { if (curLink) launchNativeOrUrl(curLink, dispTitle, ''); };
+          viewerContent.querySelector('#vArtOpenUrlTop')?.addEventListener('click', openOrigin);
+          viewerContent.querySelector('#vArtOpenUrl')?.addEventListener('click', openOrigin);
+          viewerContent.querySelector('#vArtOpenFallback')?.addEventListener('click', openOrigin);
+          viewerContent.querySelector('#vArtRetryFull')?.addEventListener('click', async () => {
+            if (!curLink || typeof fetchFullArticle !== 'function') return;
+            playSfx('tap');
+            renderArtView(null, 'loading');
+            const fetched = await fetchFullArticle(curLink, { force: true, meta: { title: dispTitle, leadImage: curImgV } });
+            if (myViewerSeq !== viewerOpenSeq) return;
+            renderArtView(fetched || null, 'done');
+          });
           viewerContent.querySelector('#vArtTranslateUrl')?.addEventListener('click', () => launchNativeOrUrl(translateUrl, dispTitle, ''));
           viewerContent.querySelector('#vArtRefresh')?.addEventListener('click', async () => {
             const ok = await syncRssFeed(false, node);
-            if (ok) renderArtView();
+            if (ok && myViewerSeq === viewerOpenSeq) renderArtView(null, 'idle');
           });
           viewerContent.querySelector('#vArtEdit')?.addEventListener('click', () => {
             closeViewer();
@@ -2808,14 +2960,40 @@
           if (rssItems) {
             const step = (d) => {
               const ni = (idx + d + rssItems.length) % rssItems.length;
-              cfg.rssIdx = ni; cfg.headline = rssItems[ni].title; cfg.body = rssItems[ni].desc || cfg.body; cfg.link = rssItems[ni].link || ''; cfg.imageUrl = rssItems[ni].imageUrl || ''; cfg.siteIconUrl = rssItems[ni].siteIconUrl || cfg.siteIconUrl || ''; cfg.pubDateMs = rssItems[ni].pubDateMs || 0;
-              saveState(); renderBoard(false); renderArtView(); playSfx('tap');
+              cfg.rssIdx = ni;
+              cfg.headline = rssItems[ni].title;
+              cfg.body = rssItems[ni].desc || '';
+              cfg.link = rssItems[ni].link || '';
+              cfg.imageUrl = rssItems[ni].imageUrl || '';
+              cfg.siteIconUrl = rssItems[ni].siteIconUrl || cfg.siteIconUrl || '';
+              cfg.pubDateMs = rssItems[ni].pubDateMs || 0;
+              saveState(); renderBoard(false);
+              if (typeof scheduleArticlePrefetch === 'function') scheduleArticlePrefetch(rssItems, ni);
+              viewerContent.scrollTop = 0;
+              renderArtView(null, 'idle');
+              playSfx('tap');
             };
             viewerContent.querySelector('#vRssPrev')?.addEventListener('click', () => step(-1));
             viewerContent.querySelector('#vRssNext')?.addEventListener('click', () => step(1));
           }
+
+          // Async lookup in IndexedDB -> network full-text fetch if not yet cached
+          if (curLink && loadState === 'idle' && !hasFullBlocks && typeof ArticleVault !== 'undefined' && typeof fetchFullArticle === 'function') {
+            (async () => {
+              const idbHit = await ArticleVault.get(curLink);
+              if (myViewerSeq !== viewerOpenSeq || myArtSeq !== readerArtSeq) return;
+              if (idbHit && !idbHit.isPartial && (idbHit.plainLength || 0) >= 260) {
+                renderArtView(idbHit, 'done');
+                return;
+              }
+              renderArtView(idbHit || null, 'loading');
+              const fetched = await fetchFullArticle(curLink, { meta: { title: dispTitle, leadImage: curImgV } });
+              if (myViewerSeq !== viewerOpenSeq || myArtSeq !== readerArtSeq - 1) return;
+              renderArtView(fetched || idbHit || null, 'done');
+            })();
+          }
         };
-        renderArtView();
+        renderArtView(null, 'idle');
       }
       viewer.classList.add('is-open');
       viewer.classList.remove('is-clean');
@@ -2823,9 +3001,13 @@
     });
   }
 
+  let viewerOpenSeq = 0;
+  let viewerCloseTimer = null;
   viewerContent.addEventListener('click', () => { if (viewer.classList.contains('is-photo-mode')) viewer.classList.toggle('is-clean'); });
   function closeViewer() {
     if (!viewer.classList.contains('is-open') || viewer.classList.contains('is-closing')) return;
+    viewerOpenSeq++;
+    if (viewerCloseTimer) { clearTimeout(viewerCloseTimer); viewerCloseTimer = null; }
     viewerContent.querySelectorAll('video').forEach(v => { try { v.pause(); } catch (_) {} });
     if (state.mech === 'instant') {
       playSfx('tap');
@@ -2837,7 +3019,8 @@
     }
     playSfx('q-crack');
     viewer.classList.add('is-closing');
-    setTimeout(() => {
+    viewerCloseTimer = setTimeout(() => {
+      viewerCloseTimer = null;
       viewer.classList.remove('is-open', 'is-clean', 'is-closing');
       const flt = document.getElementById('photoFltBar');
       if (flt) flt.remove();
@@ -3518,13 +3701,6 @@
       box.querySelector('#mfTtManual').addEventListener('input', (e) => { cfg.manualItems = e.target.value; applyAndRefresh(true); });
       return;
     }
-    if (type === 'dispatch') return { title: 'DISPATCH · 電信抄録', postalMode: false, postalHours: '12,18,22', urgentFilter: '電話,LINE,メッセージ', allowFilter: '', lastDeliveredAt: 0 };
-    if (type === 'chronometer') return { mode: 'timer', running: false, durationMs: 25 * 60 * 1000, remainMs: 25 * 60 * 1000, endAt: 0, swStartAt: 0, swElapsed: 0 };
-    if (type === 'gauge') return {};
-    if (type === 'tally') return { title: 'TALLY · 日課', habits: [{ id: nextId(), name: '読書', log: {} }, { id: nextId(), name: '散歩', log: {} }, { id: nextId(), name: '単語', log: {} }, { id: nextId(), name: '水分', log: {} }] };
-    if (type === 'epigraph') return { title: 'EPIGRAPH · 寸言', offset: 0, entries: '簡潔は知恵の魂である | Shakespeare\n千里の道も一歩から | 老子\nStillness is where clarity begins | Meridian' };
-    if (type === 'timetable') return { manualItems: '09:00 朝刊・読書\n13:00 集中作業\n18:00 散歩・振り返り' };
-    if (type === 'agent') return { agentName: 'MUSE' };
     if (type === 'portal') {
       if (!cfg.targetId) cfg.targetId = 'sub_' + nextId();
       box.innerHTML = `<label class="ctrl-label">子階層の名称</label><input class="field-input" id="mfPortTitle" value="${escapeAttr(cfg.title || '書庫面')}"><label class="ctrl-label">副題（英語等）</label><input class="field-input" id="mfPortSub" value="${escapeAttr(cfg.subtitle || 'NESTED FOLIO ↗')}">`;
@@ -3535,12 +3711,20 @@
 
   document.querySelectorAll('#segModType1 .seg-btn, #segModType2 .seg-btn, #segModType3 .seg-btn, #segModType4 .seg-btn, #segModType5 .seg-btn').forEach(b => b.addEventListener('click', () => {
     if (!editingNode) return;
-    editingNode.type = b.dataset.type;
-    if (editingNode.type === 'shelf' && !Array.isArray(editingNode.config?.items)) {
-      editingNode.rules = 'horiz';
-      editingNode.config = { kicker: 'RULED SHELF', hAlign: 'right', vAlign: 'bottom', sqSize: 44, items: APP_CATALOG.slice(0, 6).map(a => ({ ...a, imgSrc: '' })) };
-    } else if (['article', 'chronometer', 'tally', 'timetable', 'dispatch', 'gauge', 'epigraph', 'agent'].includes(editingNode.type)) {
-      editingNode.rules = 'none';
+    const prevType = editingNode.type;
+    const nextType = b.dataset.type;
+    editingNode.type = nextType;
+    if (nextType !== prevType) {
+      const defaults = (typeof makeDefaultConfigForType === 'function') ? makeDefaultConfigForType(nextType) : {};
+      if (nextType === 'shelf') {
+        editingNode.rules = 'horiz';
+        if (!Array.isArray(editingNode.config?.items)) editingNode.config = defaults;
+      } else {
+        editingNode.config = { ...defaults, ...(editingNode.config || {}) };
+        if (['article', 'chronometer', 'tally', 'timetable', 'dispatch', 'gauge', 'epigraph', 'agent'].includes(nextType)) {
+          editingNode.rules = 'none';
+        }
+      }
     }
     applyAndRefresh(); syncModInspector(); playSfx('snap');
   }));
@@ -4012,7 +4196,7 @@
         playSfx('tap');
       });
     }
-    // v57: Keyboard-Top Virtual Input Dock (#imeInputDock)
+    // v57/v77: Keyboard-Top Virtual Input Dock (#imeInputDock) with Android Tablet IME Inset Sync
     const imeDock = document.getElementById('imeInputDock');
     const imeLabel = document.getElementById('imeDockLabel');
     const imeInput = document.getElementById('imeDockInput');
@@ -4023,15 +4207,42 @@
     let _imeOrigVal = '';
     let _imeActiveBackdrop = null;
     let _imeSwitching = false;
+    let _nativeImeBottomDp = 0;
+    let _nativeImeVisible = false;
+    let _imeKbWasOpen = false;
+
+    const getEffectiveImeHeight = () => {
+      let vvGap = 0;
+      if (window.visualViewport) {
+        const vv = window.visualViewport;
+        vvGap = Math.max(0, Math.round(window.innerHeight - (vv.height + vv.offsetTop)));
+      }
+      return Math.max(_nativeImeBottomDp, vvGap);
+    };
 
     const syncImeDockPosition = () => {
       if (!imeDock || !imeDock.classList.contains('is-open')) return;
-      if (window.visualViewport) {
-        const vv = window.visualViewport;
-        const bottomGap = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+      const bottomGap = getEffectiveImeHeight();
+      if (bottomGap > 40) {
+        imeDock.classList.remove('is-top-fallback');
         imeDock.style.bottom = `${Math.round(bottomGap)}px`;
       } else {
-        imeDock.style.bottom = '0px';
+        imeDock.classList.add('is-top-fallback');
+        imeDock.style.bottom = 'auto';
+      }
+    };
+
+    window.meridianOnImeInsetsChanged = (dp, visible) => {
+      const nextDp = Math.max(0, Math.round(Number(dp) || 0));
+      const nextVis = Boolean(visible) && nextDp > 0;
+      const wasVis = _nativeImeVisible;
+      _nativeImeBottomDp = nextVis ? nextDp : 0;
+      _nativeImeVisible = nextVis;
+      if (nextVis) _imeKbWasOpen = true;
+      syncImeDockPosition();
+      if (wasVis && !nextVis && imeDock && imeDock.classList.contains('is-open') && !_imeSwitching) {
+        _imeKbWasOpen = false;
+        window.closeImeDock(true);
       }
     };
 
@@ -4054,7 +4265,8 @@
       const backdrop = _imeActiveBackdrop;
       _imeTarget = null;
       _imeActiveBackdrop = null;
-      imeDock.classList.remove('is-open');
+      _imeKbWasOpen = false;
+      imeDock.classList.remove('is-open', 'is-top-fallback');
       imeDock.setAttribute('aria-hidden', 'true');
       imeDock.style.bottom = '0px';
       if (backdrop) backdrop.classList.remove('is-ime-docked');
@@ -4068,9 +4280,15 @@
           try { target.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
         }
         try { target.dispatchEvent(new Event('change', { bubbles: true })); } catch (_) {}
-        if (commit && target.dataset && target.dataset.imeSubmit === '1' && String(target.value || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim()) {
+        const shouldDispatchEnter = commit && (
+          (target.dataset && target.dataset.imeSubmit === '1') ||
+          target.id === 'concordanceInput' ||
+          target.id === 'telegraphInput' ||
+          target.id === 'unsealKeyInput'
+        );
+        if (shouldDispatchEnter && String(target.value || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim()) {
           try { target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); } catch (_) {}
-          target.value = '';
+          if (target.dataset && target.dataset.imeSubmit === '1') target.value = '';
         }
         try { target.blur(); } catch (_) {}
       }
@@ -4080,16 +4298,25 @@
 
     const openImeDockFor = (el) => {
       if (!imeDock || !el || _imeSwitching) return;
-      if (imeDock.classList.contains('is-open') && imeTarget === el) return;
-      if (!imeDock || !el || _imeSwitching) return;
-      if (el.id === 'imeDockInput' || el.id === 'imeDockTextarea' || el.id === 'concordanceInput' || el.id === 'unsealKeyInput' || el.id === 'telegraphInput' || (el.classList && el.classList.contains('telegraph-input')) || (el.closest && el.closest('#indexSheet'))) return;
+      if (imeDock.classList.contains('is-open') && _imeTarget === el) return;
+      if (el.id === 'imeDockInput' || el.id === 'imeDockTextarea') return;
       if (el.readOnly || el.disabled) return;
       const isTextArea = el.tagName === 'TEXTAREA';
-      const isTextInput = el.tagName === 'INPUT' && /^(text|url|search|email|tel|number|)$/i.test(el.type || 'text');
+      const isTextInput = el.tagName === 'INPUT' && /^(text|url|search|email|tel|number|password|)$/i.test(el.type || 'text');
       if (!isTextArea && !isTextInput) return;
+
       const sheetBody = el.closest && el.closest('.sheet-body');
-      const isInlineBoardInput = !sheetBody && el.matches && el.matches('.memo-input');
-      if (!sheetBody && !isInlineBoardInput) return;
+
+      // Commit previous input before switching to a new target
+      if (imeDock.classList.contains('is-open') && _imeTarget && _imeTarget !== el) {
+        const prev = _imeTarget;
+        const prevField = (imeTextarea && imeTextarea.style.display !== 'none') ? imeTextarea : imeInput;
+        if (prevField) {
+          prev.value = prevField.value;
+          try { prev.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+          try { prev.dispatchEvent(new Event('change', { bubbles: true })); } catch (_) {}
+        }
+      }
 
       _imeSwitching = true;
       _imeTarget = el;
@@ -4104,7 +4331,7 @@
         activeField.style.display = 'block';
         activeField.value = _imeOrigVal;
         activeField.placeholder = el.placeholder || '';
-        if (!isTextArea) activeField.type = (el.type === 'url' || el.type === 'email' || el.type === 'number') ? el.type : 'text';
+        if (!isTextArea) activeField.type = (el.type === 'url' || el.type === 'email' || el.type === 'number' || el.type === 'password') ? el.type : 'text';
       }
       if (_imeActiveBackdrop) _imeActiveBackdrop.classList.add('is-ime-docked');
       imeDock.classList.add('is-open');
@@ -4129,6 +4356,7 @@
       });
       if (!isMulti) {
         fieldEl.addEventListener('keydown', (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
           if (e.key === 'Enter') { e.preventDefault(); window.closeImeDock(true); }
           if (e.key === 'Escape') { e.preventDefault(); window.closeImeDock(false); }
         });
@@ -4142,19 +4370,16 @@
     window._meridianOpenImeDock = openImeDockFor;
     document.addEventListener('focusin', (e) => {
       const t = e.target;
-      if (t && ((t.closest && t.closest('.sheet-body')) || (t.matches && t.matches('.memo-input')))) {
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) {
         openImeDockFor(t);
       }
     });
-    let _imeKbWasOpen = false;
     const onImeViewportChange = () => {
       syncImeDockPosition();
       if (!imeDock || !imeDock.classList.contains('is-open') || _imeSwitching) { _imeKbWasOpen = false; return; }
-      const vv = window.visualViewport;
-      if (!vv) return;
-      const kbH = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      const kbH = getEffectiveImeHeight();
       if (kbH > 100) _imeKbWasOpen = true;
-      else if (_imeKbWasOpen && kbH < 50) {
+      else if (_imeKbWasOpen && kbH < 50 && !_nativeImeVisible) {
         _imeKbWasOpen = false;
         window.closeImeDock(true);
       }
@@ -4385,7 +4610,14 @@
       portal:     { badge: '階層', title: cfg.title || 'SUB-FOLIO', detail: cfg.subtitle || '内部階層入口' },
       memo:       { badge: '電報', title: cfg.title || 'TELEGRAM', detail: `${(cfg.items || []).filter(x => !x.done).length} 件の未完了メモ` },
       almanac:    { badge: '暦',   title: 'ALMANAC · 暦と予定', detail: '月齢・日没・直近予定1件' },
-      phonograph: { badge: '音楽', title: 'PHONOGRAPH · 蓄音機', detail: '再生中ジャケット1bit表示' }
+      phonograph: { badge: '音楽', title: 'PHONOGRAPH · 蓄音機', detail: '再生中ジャケット1bit表示' },
+      dispatch:   { badge: '通知', title: cfg.title || 'DISPATCH · 電信抄録', detail: '新着通知・郵便配達モード' },
+      chronometer:{ badge: '計時', title: 'CHRONOMETER · 航海計', detail: 'タイマー・ストップウォッチ' },
+      gauge:      { badge: '計器', title: 'GAUGE · 検針盤', detail: '電池・通信・空き容量' },
+      tally:      { badge: '日課', title: cfg.title || 'TALLY · 日課', detail: `${(cfg.habits || []).length} 件の習慣` },
+      epigraph:   { badge: '寸言', title: cfg.title || 'EPIGRAPH · 寸言', detail: '抜粋・名言欄' },
+      timetable:  { badge: '予定', title: 'TIMETABLE · 時刻表', detail: 'カレンダー・予定リスト' },
+      agent:      { badge: 'AI',   title: `AGENT · ${cfg.agentName || 'MUSE'}`, detail: 'AIエージェント報告盤' }
     };
     return typeMap[node.type] || { badge: '区画', title: node.type || 'MODULE', detail: '' };
   }
@@ -4400,6 +4632,13 @@
     if (type === 'memo') return { title: 'TELEGRAM · 三行電報', items: [{ id: nextId(), text: '今日のタスクを1行入力', done: false }] };
     if (type === 'almanac') return { manualTime: '', manualEvent: '' };
     if (type === 'phonograph') return { demoTrack: { active: false } };
+    if (type === 'dispatch') return { title: 'DISPATCH · 電信抄録', postalMode: false, postalHours: '12,18,22', urgentFilter: '電話,LINE,メッセージ', allowFilter: '', lastDeliveredAt: 0 };
+    if (type === 'chronometer') return { mode: 'timer', running: false, durationMs: 25 * 60 * 1000, remainMs: 25 * 60 * 1000, endAt: 0, swStartAt: 0, swElapsed: 0 };
+    if (type === 'gauge') return {};
+    if (type === 'tally') return { title: 'TALLY · 日課', habits: [{ id: nextId(), name: '読書', log: {} }, { id: nextId(), name: '散歩', log: {} }, { id: nextId(), name: '単語', log: {} }, { id: nextId(), name: '水分', log: {} }] };
+    if (type === 'epigraph') return { title: 'EPIGRAPH · 寸言', offset: 0, entries: '簡潔は知恵の魂である | Shakespeare\n千里の道も一歩から | 老子\nStillness is where clarity begins | Meridian' };
+    if (type === 'timetable') return { manualItems: '09:00 朝刊・読書\n13:00 集中作業\n18:00 散歩・振り返り' };
+    if (type === 'agent') return { agentName: 'MUSE' };
     if (type === 'portal') {
       return { targetId: 'sub_' + nextId(), title: '新設小面', subtitle: 'タップして開く ↗' };
     }
@@ -4587,13 +4826,24 @@
     const all = getActiveRootFolios(true);
     const maxNum = all.reduce((m, n) => Math.max(m, n), 4);
     const newNum = maxNum + 1;
-    const srcPrefix = `${srcNum}_`;
-    Object.keys(state.layouts || {}).forEach(k => {
-      if (k.startsWith(srcPrefix)) {
-        const suffix = k.slice(srcPrefix.length);
-        try { state.layouts[`${newNum}_${suffix}`] = JSON.parse(JSON.stringify(state.layouts[k])); } catch (_) {}
-      }
-    });
+    const reIdTree = (n) => {
+      if (!n || typeof n !== 'object') return n;
+      n.id = nextId();
+      if (n.dir) { reIdTree(n.a); reIdTree(n.b); }
+      return n;
+    };
+    const srcDensity = Number((state.boardDensities && state.boardDensities[String(srcNum)]) || state.density || 6);
+    const plateCount = Math.max(1, srcDensity - 1);
+    for (let i = 0; i < plateCount; i++) {
+      const srcKey = `${srcNum}_${i}`;
+      const srcTree = state.layouts[srcKey] || createDefaultTreeForPlate(srcNum, i);
+      try {
+        state.layouts[`${newNum}_${i}`] = reIdTree(JSON.parse(JSON.stringify(srcTree)));
+      } catch (_) {}
+    }
+    if (state.boardDensities && state.boardDensities[String(srcNum)] != null) state.boardDensities[String(newNum)] = state.boardDensities[String(srcNum)];
+    if (state.boardCoreModes && state.boardCoreModes[String(srcNum)] != null) state.boardCoreModes[String(newNum)] = state.boardCoreModes[String(srcNum)];
+    if (state.boardCoreRatios && state.boardCoreRatios[String(srcNum)] != null) state.boardCoreRatios[String(newNum)] = state.boardCoreRatios[String(srcNum)];
     if (!Array.isArray(state.extraFolios)) state.extraFolios = [];
     state.extraFolios.push(newNum);
     if (!state.folioTitles || typeof state.folioTitles !== 'object') state.folioTitles = {};
@@ -4617,7 +4867,8 @@
       if (curIdx >= 0 && curIdx < list.length - 1) {
         diveToDepth(list[curIdx + 1], originEl);
       } else {
-        const nextNum = (list.length ? list[list.length - 1] : 0) + 1;
+        const all = getActiveRootFolios(true);
+        const nextNum = all.reduce((m, n) => Math.max(m, n), 0) + 1;
         state.deletedFolios = (state.deletedFolios || []).filter(n => n !== nextNum);
         if (!state.extraFolios.includes(nextNum)) state.extraFolios.push(nextNum);
         diveToDepth(nextNum, originEl);
@@ -4720,6 +4971,9 @@
         if (state.boardCoreModes) delete state.boardCoreModes[String(d)];
         if (state.boardCoreRatios) delete state.boardCoreRatios[String(d)];
         state.extraFolios = (state.extraFolios || []).filter(n => n !== d);
+        if (Array.isArray(state.folioOrder)) state.folioOrder = state.folioOrder.filter(n => n !== d);
+        if (Array.isArray(state.hiddenFolios)) state.hiddenFolios = state.hiddenFolios.filter(n => n !== d);
+        if (state.folioTitles) delete state.folioTitles[String(d)];
         if (!state.deletedFolios.includes(d)) state.deletedFolios.push(d);
         if (state.depth === d) needResetToZero = true;
         deletedCount++;
@@ -5336,7 +5590,7 @@
           a: { id: nextId(), type: 'clock', rules: 'none', alpha: 1, config: { label: 'TOYAMA · JST' } },
           b: { id: nextId(), type: 'almanac', rules: 'none', alpha: 1, config: makeDefaultConfigForType('almanac') }
         },
-        b: { id: nextId(), type: 'shelf', rules: 'horiz', alpha: 1, config: { kicker: 'WORKDAY SHELF', hAlign: 'left', vAlign: 'bottom', sqSize: 44, colDensity: 4, items: APP_CATALOG.slice(0, 12).map(a => ({ ...a, imgSrc: '' })) } }
+        b: { id: nextId(), type: 'shelf', rules: 'horiz', alpha: 1, config: { kicker: 'WORKDAY SHELF', hAlign: 'left', vAlign: 'bottom', sqSize: 44, colDensity: '4', items: APP_CATALOG.slice(0, 12).map(a => ({ ...a, imgSrc: '' })) } }
       };
       state.layouts[`${bk}_1`] = { id: nextId(), type: 'memo', rules: 'horiz', alpha: 1, config: makeDefaultConfigForType('memo') };
       state.layouts[`${bk}_2`] = { id: nextId(), type: 'weather', rules: 'none', alpha: 1, config: makeDefaultConfigForType('weather') };
@@ -5884,8 +6138,8 @@
     bulkDeleteSelectedFolios();
   });
   document.getElementById('btnAddNewFolio')?.addEventListener('click', () => {
-    const active = getActiveRootFolios();
-    const nextNum = (active.length ? active[active.length - 1] : 0) + 1;
+    const active = getActiveRootFolios(true);
+    const nextNum = active.reduce((m, n) => Math.max(m, n), 0) + 1;
     state.deletedFolios = (state.deletedFolios || []).filter(n => n !== nextNum);
     if (!state.extraFolios.includes(nextNum)) state.extraFolios.push(nextNum);
     saveState();
@@ -6366,7 +6620,7 @@
   }
   function formatChronoDisplay(cfg) {
     const ms = computeChronoRemainingMs(cfg);
-    const totalSec = Math.ceil(ms / 1000);
+    const totalSec = (cfg && cfg.mode === 'stopwatch') ? Math.floor(ms / 1000) : Math.ceil(ms / 1000);
     const m = Math.floor(totalSec / 60);
     const s = totalSec % 60;
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
@@ -6545,7 +6799,8 @@
   function refreshDispatchWidgetsInPlace() {
     document.querySelectorAll('[data-dispatch-node-id]').forEach(wrap => {
       const node = findLeafByIdAllBoards(wrap.dataset.dispatchNodeId);
-      if (node) renderDispatchContentInto(wrap, node, false);
+      const isMicro = Boolean(wrap.closest && wrap.closest('.mod-leaf')?.classList.contains('sz-micro'));
+      if (node) renderDispatchContentInto(wrap, node, isMicro);
     });
   }
 

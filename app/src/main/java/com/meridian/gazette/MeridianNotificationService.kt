@@ -219,8 +219,7 @@ class MeridianNotificationService : NotificationListenerService() {
     private fun cacheArt(key: String, dataUrl: String) {
         if (key.isBlank() || dataUrl.isBlank()) return
         if (artCache.size > 48) {
-            val firstKey = artCache.keys().nextElement()
-            if (firstKey != null) artCache.remove(firstKey)
+            try { artCache.keys.firstOrNull()?.let { artCache.remove(it) } } catch (_: Throwable) {}
         }
         artCache[key] = dataUrl
     }

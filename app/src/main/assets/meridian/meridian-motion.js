@@ -9,6 +9,10 @@
     const W = bRect.width, H = bRect.height;
     const stage = document.getElementById('cascadeStage');
     const layer = document.getElementById('cascadeLayer');
+    if (W <= 0 || H <= 0 || !stage || !layer) {
+      try { onMidpoint(); } finally { state.isAnimating = false; }
+      return;
+    }
     layer.innerHTML = '';
     stage.classList.remove('is-rolling');
     stage.classList.add('is-active');
@@ -89,6 +93,10 @@
     const W = bRect.width, H = bRect.height;
     const stage = document.getElementById('cascadeStage');
     const layer = document.getElementById('cascadeLayer');
+    if (W <= 0 || H <= 0 || !stage || !layer) {
+      try { onMidpoint(); } finally { state.isAnimating = false; }
+      return;
+    }
     layer.innerHTML = '';
     stage.classList.remove('is-rolling');
     stage.classList.add('is-active');
@@ -270,29 +278,33 @@
       return;
     }
 
-    if (state.mech === 'fractal') {
-      runFractalDoublingUnfold(originEl, onMidpoint, false);
-      return;
-    }
-    if (state.mech === 'clockwork-vortex') {
-      runFractalDoublingUnfold(originEl, onMidpoint, true);
-      return;
-    }
-    if (state.mech === 'spiral-roll') {
-      runSpiralPerimeterRoll(originEl, onMidpoint);
+    if (state.mech === 'fractal' || state.mech === 'clockwork-vortex' || state.mech === 'spiral-roll') {
+      try {
+        if (state.mech === 'fractal') runFractalDoublingUnfold(originEl, onMidpoint, false);
+        else if (state.mech === 'clockwork-vortex') runFractalDoublingUnfold(originEl, onMidpoint, true);
+        else runSpiralPerimeterRoll(originEl, onMidpoint);
+      } catch (err) {
+        console.error('[meridian-motion]', err);
+        try { onMidpoint(); } catch (_) {}
+        state.isAnimating = false;
+      }
       return;
     }
 
     const bRect = boardWrap.getBoundingClientRect();
     const W = bRect.width, H = bRect.height;
+    const stage = document.getElementById('cascadeStage');
+    const layer = document.getElementById('cascadeLayer');
+    if (W <= 0 || H <= 0 || !stage || !layer) {
+      try { onMidpoint(); } finally { state.isAnimating = false; }
+      return;
+    }
     const targetCell = W < 540 ? 78 : 116;
     const cols = Math.max(4, Math.min(7, Math.round(W / targetCell)));
     const rows = Math.max(4, Math.min(8, Math.round(H / targetCell)));
     const cw = W / cols;
     const ch = H / rows;
 
-    const stage = document.getElementById('cascadeStage');
-    const layer = document.getElementById('cascadeLayer');
     stage.style.setProperty('--cw', `${cw}px`);
     stage.style.setProperty('--ch', `${ch}px`);
     layer.innerHTML = '';

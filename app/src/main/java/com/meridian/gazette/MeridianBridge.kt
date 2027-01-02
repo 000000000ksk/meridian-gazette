@@ -130,18 +130,20 @@ class MeridianBridge(
                     readTimeout = 10000
                     requestMethod = "GET"
                     setRequestProperty("User-Agent", chromeUa)
-                    setRequestProperty("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.9, */*;q=0.8")
+                    setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                     setRequestProperty("Accept-Language", "ja,en-US;q=0.9,en;q=0.8")
                 }
                 val code = conn.responseCode
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     val loc = conn.getHeaderField("Location")?.trim().orEmpty()
                     if (loc.isEmpty()) return ""
-                    currentUrl = java.net.URL(parsedUrl, loc).toString()
+                    val nextUrl = java.net.URL(parsedUrl, loc).toString()
+                    if (!nextUrl.startsWith("http://") && !nextUrl.startsWith("https://")) return ""
+                    currentUrl = nextUrl
                     continue
                 }
                 if (code in 200..299) {
-                    val maxBytes = 1024 * 1024
+                    val maxBytes = 2 * 1024 * 1024
                     val baos = ByteArrayOutputStream()
                     val buf = ByteArray(8192)
                     var total = 0
@@ -153,7 +155,25 @@ class MeridianBridge(
                             total += n
                         }
                     }
-                    return baos.toString(Charsets.UTF_8.name())
+                    val bytes = baos.toByteArray()
+                    val ct = conn.contentType.orEmpty()
+                    val headAscii = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1)
+                    val detected = Regex("charset\\s*=\\s*['\"]?([A-Za-z0-9._-]+)", RegexOption.IGNORE_CASE)
+                        .find(ct)?.groupValues?.getOrNull(1)
+                        ?: Regex("(?:encoding|charset)\\s*=\\s*['\"]?([A-Za-z0-9._-]+)", RegexOption.IGNORE_CASE)
+                            .find(headAscii)?.groupValues?.getOrNull(1)
+                    val charsetName = when (detected?.lowercase()) {
+                        "shift_jis", "shift-jis", "sjis", "x-sjis", "ms932", "windows-31j" -> "Shift_JIS"
+                        "euc-jp", "euc_jp" -> "EUC-JP"
+                        "iso-2022-jp" -> "ISO-2022-JP"
+                        null, "", "utf-8", "utf8" -> Charsets.UTF_8.name()
+                        else -> detected
+                    }
+                    return try {
+                        String(bytes, java.nio.charset.Charset.forName(charsetName))
+                    } catch (_: Throwable) {
+                        String(bytes, Charsets.UTF_8)
+                    }
                 }
                 return ""
             } catch (_: Throwable) {

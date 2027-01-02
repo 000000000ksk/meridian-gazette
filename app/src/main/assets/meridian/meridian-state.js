@@ -398,14 +398,19 @@
     function openDb() {
       if (dbPromise) return dbPromise;
       dbPromise = new Promise((resolve, reject) => {
-        if (typeof indexedDB === 'undefined') { reject(new Error('no-idb')); return; }
-        const req = indexedDB.open(DB_NAME, 1);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        try {
+          if (typeof indexedDB === 'undefined') { dbPromise = null; reject(new Error('no-idb')); return; }
+          const req = indexedDB.open(DB_NAME, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => { dbPromise = null; reject(req.error); };
+        } catch (err) {
+          dbPromise = null;
+          reject(err);
+        }
       });
       return dbPromise;
     }
@@ -788,33 +793,37 @@
   // GOLDEN RATIO MACRO PLATES + BSP TREE
   // =========================================================
   function computeGoldenPlates(W, H, totalCount, coreMode = 'auto', coreRatio = null) {
+    const Wi = Math.max(1, Math.round(W));
+    const Hi = Math.max(1, Math.round(H));
     const cuts = Math.max(1, totalCount - 1);
 
-    // v69: Landscape 2-page broadsheet spread (Left Page + Center Fold Gutter + Right Page)
-    if (W >= 600 && W > H * 1.18 && cuts >= 2) {
+    // v69/v77: Landscape 2-page broadsheet spread with integer pixel boundaries (0px gap)
+    if (Wi >= 600 && Wi > Hi * 1.18 && cuts >= 2) {
       const gutter = 10;
-      const leftW = Math.floor((W - gutter) / 2);
+      const leftW = Math.floor((Wi - gutter) / 2);
       const rightX = leftW + gutter;
-      const rightW = W - rightX;
+      const rightW = Wi - rightX;
       const leftCount = Math.ceil(cuts / 2);
       const rightPlatesCount = cuts - leftCount;
       const rects = [];
 
       const subdivideRegion = (rx, ry, rw, rh, count, startIdx, withCore) => {
+        const endX = rx + rw;
+        const endY = ry + rh;
         let cx = rx, cy = ry, cw = rw, ch = rh;
         let lastVert = false;
         let lastSpan = cw;
         for (let i = 0; i < count; i++) {
           const isLastPlate = (i === count - 1);
           if (isLastPlate && !withCore) {
-            rects.push({ x: cx, y: cy, w: cw, h: ch, isCore: false, idx: startIdx + i });
+            rects.push({ x: cx, y: cy, w: Math.max(1, endX - cx), h: Math.max(1, endY - cy), isCore: false, idx: startIdx + i });
             return;
           }
           const splitVert = cw >= ch * 1.08;
           const minRem = isLastPlate ? (coreMode === 'mini' ? 46 : 54) : 96;
           if (splitVert) {
             lastVert = true; lastSpan = cw;
-            let takeW = isLastPlate && withCore ? cw / PHI : cw / PHI;
+            let takeW = cw / PHI;
             if (isLastPlate && withCore) {
               if (typeof coreRatio === 'number' && Number.isFinite(coreRatio)) {
                 const coreW = Math.max(46, Math.min(cw * 0.58, cw * coreRatio));
@@ -828,8 +837,9 @@
               }
             }
             if (cw - takeW < minRem) takeW = Math.max(cw * 0.40, cw - minRem);
-            rects.push({ x: cx, y: cy, w: takeW, h: ch, isCore: false, idx: startIdx + i });
-            cx += takeW; cw -= takeW;
+            takeW = Math.max(1, Math.min(Math.max(1, cw - 1), Math.round(takeW)));
+            rects.push({ x: cx, y: cy, w: takeW, h: Math.max(1, endY - cy), isCore: false, idx: startIdx + i });
+            cx += takeW; cw = Math.max(1, endX - cx);
           } else {
             lastVert = false; lastSpan = ch;
             let takeH = ch / PHI;
@@ -846,20 +856,21 @@
               }
             }
             if (ch - takeH < minRem) takeH = Math.max(ch * 0.40, ch - minRem);
-            rects.push({ x: cx, y: cy, w: cw, h: takeH, isCore: false, idx: startIdx + i });
-            cy += takeH; ch -= takeH;
+            takeH = Math.max(1, Math.min(Math.max(1, ch - 1), Math.round(takeH)));
+            rects.push({ x: cx, y: cy, w: Math.max(1, endX - cx), h: takeH, isCore: false, idx: startIdx + i });
+            cy += takeH; ch = Math.max(1, endY - cy);
           }
         }
         if (withCore) {
-          rects.push({ x: cx, y: cy, w: cw, h: ch, isCore: true, idx: cuts, coreSplitVert: lastVert, coreSpan: lastSpan });
+          rects.push({ x: cx, y: cy, w: Math.max(1, endX - cx), h: Math.max(1, endY - cy), isCore: true, idx: cuts, coreSplitVert: lastVert, coreSpan: lastSpan });
         }
       };
 
-      subdivideRegion(0, 0, leftW, H, leftCount, 0, false);
+      subdivideRegion(0, 0, leftW, Hi, leftCount, 0, false);
       if (rightPlatesCount > 0) {
-        subdivideRegion(rightX, 0, rightW, H, rightPlatesCount, leftCount, coreMode !== 'hidden');
+        subdivideRegion(rightX, 0, rightW, Hi, rightPlatesCount, leftCount, coreMode !== 'hidden');
       } else if (coreMode !== 'hidden') {
-        rects.push({ x: rightX, y: 0, w: rightW, h: H, isCore: true, idx: cuts, coreSplitVert: true, coreSpan: rightW });
+        rects.push({ x: rightX, y: 0, w: rightW, h: Hi, isCore: true, idx: cuts, coreSplitVert: true, coreSpan: rightW });
       }
       rects.isSpread = true;
       rects.gutterX = leftW;
@@ -868,13 +879,13 @@
     }
 
     const rects = [];
-    let x = 0, y = 0, w = W, h = H;
+    let x = 0, y = 0, w = Wi, h = Hi;
     let lastSplitVert = false;
-    let lastSpan = W;
+    let lastSpan = Wi;
     for (let i = 0; i < cuts; i++) {
       const isLast = (i === cuts - 1);
       if (isLast && coreMode === 'hidden') {
-        rects.push({ x, y, w, h, isCore: false, idx: i });
+        rects.push({ x, y, w: Math.max(1, Wi - x), h: Math.max(1, Hi - y), isCore: false, idx: i });
         return rects;
       }
       const splitVert = w >= h;
@@ -888,16 +899,17 @@
             const coreW = Math.max(48, Math.min(w * 0.62, w * coreRatio));
             takeW = Math.max(64, w - coreW);
           } else if (coreMode === 'mini') {
-            const coreW = Math.max(48, Math.min(76, W * 0.14, w * 0.24));
+            const coreW = Math.max(48, Math.min(76, Wi * 0.14, w * 0.24));
             takeW = Math.max(w * 0.55, w - coreW);
           } else if (cuts <= 2) {
-            const maxCoreW = Math.max(76, Math.min(130, W * 0.22));
+            const maxCoreW = Math.max(76, Math.min(130, Wi * 0.22));
             if (w - takeW > maxCoreW) takeW = w - maxCoreW;
           }
         }
         if (w - takeW < minRem) takeW = Math.max(w * 0.38, w - minRem);
-        rects.push({ x, y, w: takeW, h, isCore: false, idx: i });
-        x += takeW; w -= takeW;
+        takeW = Math.max(1, Math.min(Math.max(1, w - 1), Math.round(takeW)));
+        rects.push({ x, y, w: takeW, h: Math.max(1, Hi - y), isCore: false, idx: i });
+        x += takeW; w = Math.max(1, Wi - x);
       } else {
         lastSplitVert = false;
         lastSpan = h;
@@ -907,19 +919,20 @@
             const coreH = Math.max(46, Math.min(h * 0.62, h * coreRatio));
             takeH = Math.max(64, h - coreH);
           } else if (coreMode === 'mini') {
-            const coreH = Math.max(46, Math.min(68, H * 0.10, h * 0.22));
+            const coreH = Math.max(46, Math.min(68, Hi * 0.10, h * 0.22));
             takeH = Math.max(h * 0.55, h - coreH);
           } else if (cuts <= 2) {
-            const maxCoreH = Math.max(74, Math.min(118, H * 0.16));
+            const maxCoreH = Math.max(74, Math.min(118, Hi * 0.16));
             if (h - takeH > maxCoreH) takeH = h - maxCoreH;
           }
         }
         if (h - takeH < minRem) takeH = Math.max(h * 0.38, h - minRem);
-        rects.push({ x, y, w, h: takeH, isCore: false, idx: i });
-        y += takeH; h -= takeH;
+        takeH = Math.max(1, Math.min(Math.max(1, h - 1), Math.round(takeH)));
+        rects.push({ x, y, w: Math.max(1, Wi - x), h: takeH, isCore: false, idx: i });
+        y += takeH; h = Math.max(1, Hi - y);
       }
     }
-    rects.push({ x, y, w, h, isCore: true, idx: cuts, coreSplitVert: lastSplitVert, coreSpan: lastSpan });
+    rects.push({ x, y, w: Math.max(1, Wi - x), h: Math.max(1, Hi - y), isCore: true, idx: cuts, coreSplitVert: lastSplitVert, coreSpan: lastSpan });
     return rects;
   }
 
@@ -956,6 +969,10 @@
       boardCoreRatios: state.boardCoreRatios,
       deletedFolios: state.deletedFolios,
       extraFolios: state.extraFolios,
+      folioOrder: Array.isArray(state.folioOrder) ? state.folioOrder.slice() : [],
+      hiddenFolios: Array.isArray(state.hiddenFolios) ? state.hiddenFolios.slice() : [],
+      folioTitles: state.folioTitles ? { ...state.folioTitles } : {},
+      homeFolio: state.homeFolio,
       edition: state.edition,
       font: state.font,
       substrate: state.substrate,
@@ -973,6 +990,10 @@
     if (snap.boardCoreRatios) state.boardCoreRatios = snap.boardCoreRatios;
     if (Array.isArray(snap.deletedFolios)) state.deletedFolios = snap.deletedFolios;
     if (Array.isArray(snap.extraFolios)) state.extraFolios = snap.extraFolios;
+    if (Array.isArray(snap.folioOrder)) state.folioOrder = snap.folioOrder.slice();
+    if (Array.isArray(snap.hiddenFolios)) state.hiddenFolios = snap.hiddenFolios.slice();
+    if (snap.folioTitles && typeof snap.folioTitles === 'object') state.folioTitles = { ...snap.folioTitles };
+    if (typeof snap.homeFolio === 'number') state.homeFolio = snap.homeFolio;
     if (snap.edition && EDITION_META[snap.edition]) state.edition = snap.edition;
     if (snap.font) state.font = snap.font;
     if (snap.substrate) state.substrate = snap.substrate;

@@ -35,7 +35,15 @@
     --font-cond: 'Oswald', 'Shippori Mincho', sans-serif;
     --font-body: 'Old Standard TT', 'Shippori Mincho', Georgia, serif;
     --font-jp: 'Shippori Mincho', 'Old Standard TT', serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --ink-hair: var(--rule-hair);
+    --accent-red: var(--accent-oxblood);
     --title-transform: uppercase;
+  }
+
+  [data-edition] {
+    --ink-hair: var(--rule-hair);
+    --accent-red: var(--accent-oxblood);
   }
 
   [data-edition="broadsheet"] {
@@ -49,6 +57,7 @@
     --ink-faint: #8e8679;
     --rule: rgba(26, 24, 21, 0.28);
     --rule-strong: #1a1815;
+    --rule-hair: rgba(26, 24, 21, 0.16);
     --accent-gold: #1a1815;
     --accent-oxblood: #962820;
     --core-bg: #1a1815;
@@ -210,7 +219,15 @@
   [data-edition="blueprint"] .photo-img.flt-halftone,
   [data-edition="blueprint"] .photo-img.flt-newsprint,
   [data-edition="obsidian"] .photo-img.flt-halftone,
-  [data-edition="obsidian"] .photo-img.flt-newsprint { filter: grayscale(1) contrast(1.12) brightness(0.94); }
+  [data-edition="obsidian"] .photo-img.flt-newsprint,
+  [data-edition="charcoal"] .photo-img.flt-halftone,
+  [data-edition="charcoal"] .photo-img.flt-newsprint,
+  [data-edition="darkroom"] .photo-img.flt-halftone,
+  [data-edition="darkroom"] .photo-img.flt-newsprint,
+  [data-edition="slate"] .photo-img.flt-halftone,
+  [data-edition="slate"] .photo-img.flt-newsprint,
+  [data-edition="celestial"] .photo-img.flt-halftone,
+  [data-edition="celestial"] .photo-img.flt-newsprint { filter: grayscale(1) contrast(1.12) brightness(0.94); }
   /* v52: Keep icons & album art positive (never negative-inverted) on dark paper via archival paper mat */
   html { background: var(--paper); }
   [data-edition="night"] .sq-tile-icon,
@@ -388,6 +405,7 @@
   --rule: rgba(203, 196, 182, 0.20);
   --rule-strong: #9c9588;
   --rule-hair: rgba(203, 196, 182, 0.11);
+  --accent-gold: #cbc4b6;
   --accent-oxblood: #b54e48;
   --accent-uv: transparent;
   --core-bg: #bfb8aa;
@@ -408,6 +426,7 @@
   --rule: rgba(204, 188, 176, 0.20);
   --rule-strong: #a38d80;
   --rule-hair: rgba(204, 188, 176, 0.11);
+  --accent-gold: #d49a89;
   --accent-oxblood: #c9524c;
   --accent-uv: rgba(184, 74, 69, 0.08);
   --core-bg: #c7b6a8;
@@ -428,6 +447,7 @@
   --rule: rgba(198, 208, 200, 0.20);
   --rule-strong: #8fa699;
   --rule-hair: rgba(198, 208, 200, 0.11);
+  --accent-gold: #8fb8a3;
   --accent-oxblood: #b85c52;
   --accent-uv: rgba(111, 168, 141, 0.07);
   --core-bg: #bfd0c5;
@@ -448,6 +468,7 @@
   --rule: rgba(198, 207, 224, 0.20);
   --rule-strong: #8d9ec0;
   --rule-hair: rgba(198, 207, 224, 0.11);
+  --accent-gold: #8ea8d6;
   --accent-oxblood: #c05862;
   --accent-uv: rgba(110, 143, 196, 0.09);
   --core-bg: #c2cce0;

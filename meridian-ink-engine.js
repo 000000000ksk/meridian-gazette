@@ -303,13 +303,24 @@
   ]);
 
   const _halftoneArtCache = new Map();
+  function _fnv1a32(str) {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h.toString(36);
+  }
   function drawHalftoneImageToCanvas(canvas, imgSrc, size = 56) {
     if (!canvas || !imgSrc) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const px = Math.max(128, Math.min(320, Math.round(size * dpr * 1.4)));
-    canvas.width = px; canvas.height = px;
-    // v52: Always render positive dark rotogravure ink onto archival paper (#ece3cf) regardless of dark theme
-    const cacheKey = `${px}|pos_v52|${imgSrc.length}|${imgSrc.slice(-36)}`;
+    if (canvas.width !== px || canvas.height !== px) {
+      canvas.width = px; canvas.height = px;
+    }
+    const seq = (canvas._htSeq = (canvas._htSeq || 0) + 1);
+    // v52/v77: Positive dark rotogravure ink onto archival paper (#ece3cf) with FNV-1a cache key
+    const cacheKey = `${px}|pos_v52|${imgSrc.length}|${_fnv1a32(imgSrc)}`;
     const cached = _halftoneArtCache.get(cacheKey);
     if (cached) {
       const cctx = canvas.getContext('2d');
@@ -318,17 +329,28 @@
     }
     const img = new Image();
     img.crossOrigin = 'anonymous';
+    img.onerror = () => {};
     img.onload = () => {
+      if (canvas._htSeq !== seq) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       const off = document.createElement('canvas');
       off.width = px; off.height = px;
       const octx = off.getContext('2d');
+      if (!octx) return;
       const sw = img.naturalWidth || px, sh = img.naturalHeight || px;
       const side = Math.min(sw, sh);
       const sx = (sw - side) / 2, sy = (sh - side) / 2;
-      octx.drawImage(img, sx, sy, side, side, 0, 0, px, px);
-      const id = octx.getImageData(0, 0, px, px);
+      try {
+        octx.drawImage(img, sx, sy, side, side, 0, 0, px, px);
+      } catch (_) { return; }
+      let id;
+      try {
+        id = octx.getImageData(0, 0, px, px);
+      } catch (_) {
+        try { ctx.clearRect(0, 0, px, px); ctx.drawImage(off, 0, 0, px, px); } catch (__) {}
+        return;
+      }
       const data = id.data;
       const ir = 18, ig = 15, ib = 11;
       const pr = 236, pg = 227, pb = 207; // Archival paper mat (#ece3cf)
@@ -357,6 +379,7 @@
           data[i + 3] = 255;
         }
       }
+      if (canvas._htSeq !== seq) return;
       ctx.clearRect(0, 0, px, px);
       ctx.putImageData(id, 0, 0);
       try {
@@ -373,11 +396,13 @@
   // =========================================================
   // TONE.JS SYNTH (Roll Thuds + Ascending Cascade Paper Flaps)
   // =========================================================
-  let audioReady = false, noiseSynth = null, clickSynth = null, toneSynth = null;
+  let audioReady = false, _audioInitPromise = null, noiseSynth = null, clickSynth = null, toneSynth = null;
   async function ensureAudio() {
     if (!state.sfx || typeof Tone === 'undefined') return false;
-    try {
-      if (!audioReady) {
+    if (audioReady) return true;
+    if (_audioInitPromise) return _audioInitPromise;
+    _audioInitPromise = (async () => {
+      try {
         await Tone.start();
         noiseSynth = new Tone.NoiseSynth({ noise: { type: 'pink' }, envelope: { attack: 0.003, decay: 0.042, sustain: 0 } }).toDestination();
         noiseSynth.volume.value = -22;
@@ -386,9 +411,13 @@
         toneSynth = new Tone.Synth({ oscillator: { type: 'triangle' }, envelope: { attack: 0.002, decay: 0.05, sustain: 0 } }).toDestination();
         toneSynth.volume.value = -24;
         audioReady = true;
+        return true;
+      } catch (_) {
+        _audioInitPromise = null;
+        return false;
       }
-      return true;
-    } catch (_) { return false; }
+    })();
+    return _audioInitPromise;
   }
 
   const WAVE_NOTES = ['C4', 'D4', 'E4', 'G4', 'A4', 'C5', 'D5', 'E5'];
@@ -452,6 +481,7 @@
 
   function playSfx(kind = 'tap', stepIdx = 0) {
     if (!state.sfx) return;
+    stepIdx = Math.max(0, Math.floor(Number(stepIdx) || 0));
     if (kind === 'tap' || kind === 'snap' || kind === 'roll' || kind === 'thud' || kind === 'q-slam' || kind === 'q-crack' || kind === 'q-whip') {
       playNativeClickSfx(kind);
       try {
@@ -508,11 +538,13 @@
   // =========================================================
   function renderBackingSubstrate() {
     const canvas = document.getElementById('bleedCanvas');
+    if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = window.innerWidth, h = window.innerHeight;
     canvas.width = Math.floor(w * dpr);
     canvas.height = Math.floor(h * dpr);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
@@ -682,11 +714,14 @@
   // =========================================================
   function drawWoodcutSolar(canvas, sizePx, seed = 1) {
     // v15: InkEngine Fine-Hairline Solar Astrolabe + Musica-Piccolino Brass Escapement Cut
+    if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const s = Math.max(56, Math.floor(sizePx));
     canvas.style.width = `${s}px`; canvas.style.height = `${s}px`;
-    canvas.width = Math.floor(s * dpr); canvas.height = Math.floor(s * dpr);
+    const pw = Math.floor(s * dpr);
+    if (canvas.width !== pw || canvas.height !== pw) { canvas.width = pw; canvas.height = pw; }
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, s, s);
     const st = getComputedStyle(document.body);
@@ -720,12 +755,16 @@
   }
 
   function drawVictorianClock(canvas, sizePx, dateObj) {
-    // v17: Copperplate & Ruling-Pen 1-Bit Engraved Chronometer Dial
+    // v17/v77: Copperplate & Ruling-Pen 1-Bit Engraved Chronometer Dial
+    if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const s = Math.max(58, Math.floor(sizePx));
-    canvas.style.width = `${s}px`; canvas.style.height = `${s}px`;
-    canvas.width = Math.floor(s * dpr); canvas.height = Math.floor(s * dpr);
+    if (canvas.style.width !== `${s}px`) canvas.style.width = `${s}px`;
+    if (canvas.style.height !== `${s}px`) canvas.style.height = `${s}px`;
+    const pw = Math.floor(s * dpr);
+    if (canvas.width !== pw || canvas.height !== pw) { canvas.width = pw; canvas.height = pw; }
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, s, s);
     const st = getComputedStyle(document.body);
@@ -818,13 +857,16 @@
   }
 
   function drawWeatherCurve(canvas, seed = 1, series24h = null, currentHpa = null) {
-    // v17: 1-Bit Scientific Pen-Plotter Barograph Widget (Arrowed Axes + Multi-Pass Trajectory + Cross-Hatch/Stipple)
+    // v17/v77: 1-Bit Scientific Pen-Plotter Barograph Widget (Arrowed Axes + Multi-Pass Trajectory + Cross-Hatch/Stipple)
+    if (!canvas) return;
     const parent = canvas.parentElement || canvas;
     const w = Math.max(60, Math.floor(parent.clientWidth || canvas.offsetWidth || 150));
     const h = Math.max(36, Math.floor(parent.clientHeight || canvas.offsetHeight || 90));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.floor(w * dpr); canvas.height = Math.floor(h * dpr);
+    const cw = Math.floor(w * dpr), ch = Math.floor(h * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
     const st = getComputedStyle(document.body);
     const ink = st.getPropertyValue('--ink').trim();
@@ -846,12 +888,13 @@
     InkEngine.hairline(ctx, padL, padT, padL, h - padB, { width: 0.85, jitter: 0.16, segs: 8, color: ink });
     InkEngine.hairline(ctx, padL, h - padB, w - padR, h - padB, { width: 0.85, jitter: 0.16, segs: 10, color: ink });
 
-    const baseSeries = (series24h && Array.isArray(series24h) && series24h.length >= 6)
+    const rawSeries = (series24h && Array.isArray(series24h) && series24h.length >= 6)
       ? series24h
       : (state.liveWeather && Array.isArray(state.liveWeather.series24h) && state.liveWeather.series24h.length >= 6 ? state.liveWeather.series24h : null);
+    const cleanedSeries = rawSeries ? rawSeries.map(Number).filter(v => Number.isFinite(v) && v > 850 && v < 1100) : null;
     const curVal = Number(currentHpa !== null ? currentHpa : (state.liveWeather && state.liveWeather.hpa));
     const hasCur = Number.isFinite(curVal) && curVal > 850 && curVal < 1100;
-    const liveSeries = baseSeries ? baseSeries.slice() : null;
+    const liveSeries = (cleanedSeries && cleanedSeries.length >= 6) ? cleanedSeries.slice() : null;
     if (liveSeries && hasCur) {
       liveSeries[liveSeries.length - 1] = curVal;
     }

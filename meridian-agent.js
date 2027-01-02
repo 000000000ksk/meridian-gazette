@@ -22,7 +22,7 @@ function normalizeAgentFeedUrl(rawUrl) {
   if (m) return `https://drive.google.com/uc?export=download&id=${m[1]}`;
   // Google Docs share -> plain text export
   m = /^https?:\/\/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/i.exec(s);
-  if (m && !/\/export/i.test(s)) return `https://docs.google.com/document/d/${m[1]}/export?format=txt`;
+  if (m && !/\/export(?:[/?#]|$)/i.test(s)) return `https://docs.google.com/document/d/${m[1]}/export?format=txt`;
   // GitHub Gist web page -> raw
   m = /^https?:\/\/gist\.github\.com\/([^\/?#]+)\/([a-f0-9]+)(?:\/?(?:#.*)?)?$/i.exec(s);
   if (m) return `https://gist.githubusercontent.com/${m[1]}/${m[2]}/raw`;
@@ -35,7 +35,7 @@ function normalizeAgentFeedUrl(rawUrl) {
 function isLikelyHtmlDocument(txt) {
   const head = String(txt || '').trim().slice(0, 600);
   if (!head) return false;
-  if (/^<!doctype\s+html/i.test(head) || /^<html/i.test(head)) return true;
+  if (/^<!doctype\s+html\b/i.test(head) || /^<html[\s>]/i.test(head)) return true;
   if (/_DRIVE_VIEWER_ctiming|<head[\s>]|<meta\s+name="google"|accounts\.google\.com\/ServiceLogin/i.test(head)) return true;
   return false;
 }
@@ -244,8 +244,11 @@ function ingestAgentText(rawText, sourceTitle = '') {
   }
 
   // 2. Parse Markdown sections / bullets / free-form AI report text while preserving full body
-  const urlMatch = /https?:\/\/\S+/.exec(txt);
-  const foundUrl = urlMatch ? urlMatch[0] : '';
+  const extractCleanUrl = (s) => {
+    const m = /https?:\/\/[^\s<>"{}|\\^`\[\]]+/.exec(String(s || ''));
+    return m ? m[0].replace(/[).,;!?」』】）>]+$/, '') : '';
+  };
+  const foundUrl = extractCleanUrl(txt);
   const lines = txt.split(/\r?\n/);
   const parsedItems = [];
   let currentItem = null;
@@ -263,6 +266,7 @@ function ingestAgentText(rawText, sourceTitle = '') {
     if (chk || bul) {
       const mark = chk ? chk[1] : '';
       const title = (chk ? chk[2] : bul[1]).trim();
+      if (!title) return;
       const isDone = mark === 'x' || mark === 'X' || mark === '✓' || mark === '✔' || mark === '■' || /(完了|済み|DONE)/i.test(title);
       const isAlert = mark === '!' || /(要確認|ALERT|警告|エラー|失敗)/i.test(title);
       const isRun = /(実行中|進行中|処理中|RUNNING)/i.test(title);
@@ -277,7 +281,7 @@ function ingestAgentText(rawText, sourceTitle = '') {
         time: new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }),
         summary: '',
         body: title,
-        url: foundUrl
+        url: extractCleanUrl(title)
       };
       parsedItems.push(currentItem);
       return;
@@ -293,6 +297,7 @@ function ingestAgentText(rawText, sourceTitle = '') {
   if (parsedItems.length > 0) {
     parsedItems.forEach(it => {
       it.body = it.body.trim().slice(0, 8000);
+      if (!it.url) it.url = extractCleanUrl(it.body) || foundUrl;
       if (!it.summary) it.summary = it.body.split(/\r?\n/).slice(1).join(' ').trim().slice(0, 180) || it.title;
     });
     aw.tasks = parsedItems;
@@ -356,6 +361,7 @@ function refreshAgentSurface() {
 }
 
 let _agentSyncInFlight = false;
+let _agentNextRetryAt = 0;
 async function syncAgentWireFeed(manual = false) {
   const aw = ensureAgentWireState();
   const rawUrl = (aw.feedUrl || '').trim();
@@ -364,8 +370,13 @@ async function syncAgentWireFeed(manual = false) {
     return false;
   }
   const url = normalizeAgentFeedUrl(rawUrl);
-  if (url !== rawUrl) {
-    aw.feedUrl = url;
+  const safeUrl = (typeof sanitizeHttpUrl === 'function') ? sanitizeHttpUrl(url) : (/^https?:\/\//i.test(url) ? url : '');
+  if (!safeUrl) {
+    if (manual && typeof showToast === 'function') showToast('有効な http(s) の同期URLを入力してください');
+    return false;
+  }
+  if (safeUrl !== rawUrl) {
+    aw.feedUrl = safeUrl;
     saveState();
   }
   if (_agentSyncInFlight) return false;
@@ -373,26 +384,31 @@ async function syncAgentWireFeed(manual = false) {
   try {
     let raw = '';
     if (typeof nativeFetchTextAsync === 'function' && typeof HAS_ANDROID_BRIDGE !== 'undefined' && HAS_ANDROID_BRIDGE) {
-      raw = await nativeFetchTextAsync(url);
+      raw = await nativeFetchTextAsync(safeUrl);
     } else if (typeof HAS_ANDROID_BRIDGE !== 'undefined' && HAS_ANDROID_BRIDGE && window.AndroidBridge && typeof window.AndroidBridge.fetchUrlText === 'function') {
       raw = await new Promise((resolve) => {
         setTimeout(() => {
-          try { resolve(window.AndroidBridge.fetchUrlText(url) || ''); } catch (_) { resolve(''); }
+          try { resolve(window.AndroidBridge.fetchUrlText(safeUrl) || ''); } catch (_) { resolve(''); }
         }, 0);
       });
     } else {
-      const res = await fetch(url, { cache: 'no-store' });
+      const res = (typeof fetchWithTimeout === 'function')
+        ? await fetchWithTimeout(safeUrl, 9000, { cache: 'no-store' })
+        : await fetch(safeUrl, { cache: 'no-store' });
       if (res && res.ok) raw = await res.text();
     }
     if (!raw || !raw.trim()) {
+      _agentNextRetryAt = Date.now() + 5 * 60000;
       if (manual && typeof showToast === 'function') showToast('エージェント報告の取得に失敗しました');
       return false;
     }
     const r = ingestAgentText(raw);
     if (r.ok) {
+      _agentNextRetryAt = 0;
       if (manual && typeof showToast === 'function') showToast(`${aw.agentName} の最新報告を同期しました`);
       return true;
     }
+    _agentNextRetryAt = Date.now() + 5 * 60000;
     if (r.reason === 'html') {
       appendAgentLog('HTMLページ受信のため取込を中止', 'alert');
       saveState();
@@ -401,6 +417,7 @@ async function syncAgentWireFeed(manual = false) {
     }
     return false;
   } catch (_) {
+    _agentNextRetryAt = Date.now() + 5 * 60000;
     if (manual && typeof showToast === 'function') showToast('通信エラーのためキャッシュを表示中です');
     return false;
   } finally {
@@ -590,7 +607,17 @@ function renderAgentViewerBody(box, node) {
       box.querySelector('#agCopyReport')?.addEventListener('click', async () => {
         const fullTxt = `${focusedItem.title}\n\n${focusedItem.body || focusedItem.summary || ''}`;
         try {
-          if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(fullTxt);
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(fullTxt);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = fullTxt;
+            ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta); ta.select();
+            const ok = document.execCommand && document.execCommand('copy');
+            ta.remove();
+            if (!ok) throw new Error('copy-failed');
+          }
           playSfx('snap');
           showToast('報告本文をコピーしました');
         } catch (_) {
@@ -719,7 +746,7 @@ function renderAgentViewerBody(box, node) {
       }
       playSfx('snap');
       await syncAgentWireFeed(true);
-      render();
+      if (box.isConnected) render();
     });
   };
   render();
@@ -770,6 +797,8 @@ function renderAgentInspector(box, cfg) {
 setInterval(() => {
   try {
     if (document.hidden) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (_agentNextRetryAt && Date.now() < _agentNextRetryAt) return;
     const aw = ensureAgentWireState();
     if (!aw.feedUrl) return;
     const intervalMs = Math.max(1, aw.refreshMin || 15) * 60000;

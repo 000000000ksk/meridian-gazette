@@ -11,27 +11,30 @@
 <link rel="stylesheet" href="./02-meridian-layout.css">
 <script>
 (function(){
+  var root = document.documentElement;
   try {
     var raw = localStorage.getItem('shizuka_prophet_v11_state');
-    if (!raw) return;
-    var st = JSON.parse(raw);
+    var st = raw ? JSON.parse(raw) : null;
     var ed = st && st.edition ? st.edition : 'prophet';
     var ft = st && st.font ? st.font : 'prophet';
     var sb = st && st.substrate ? st.substrate : 'newsprint';
-    var root = document.documentElement;
     root.dataset.edition = ed;
     root.dataset.font = ft;
     root.dataset.substrate = sb;
-    var darkMap = { night:'#12100d', blueprint:'#112138', obsidian:'#0c0f16', charcoal:'#090908', darkroom:'#0d0908', slate:'#09110e', celestial:'#070c16' };
+    var darkMap = { night:'#161411', blueprint:'#0e2236', obsidian:'#0c0f16', charcoal:'#090908', darkroom:'#0d0908', slate:'#09110e', celestial:'#070c16' };
     if (darkMap[ed]) root.style.backgroundColor = darkMap[ed];
     root.dataset.darkDim = (st && st.darkDimMedia === false) ? '0' : '1';
-  } catch (e) {}
+  } catch (e) {
+    root.dataset.edition = 'prophet';
+    root.dataset.font = 'prophet';
+    root.dataset.substrate = 'newsprint';
+  }
 })();
 </script>
 <style>html.is-booting,html.is-booting body,html.is-booting .shell{pointer-events:none!important} html.is-booting .shell{opacity:0} .shell{transition:opacity .08s ease-out}</style>
 <script>document.documentElement.classList.add("is-booting");setTimeout(function(){document.documentElement.classList.remove("is-booting");},1800);</script>
 </head>
-<body data-edition="prophet" data-font="prophet" data-substrate="newsprint">
+<body>
 <!-- v15: Subtle Hairline Rule Engraving Filter (Typography stays razor-sharp) -->
 <svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
   <defs>
@@ -248,7 +251,7 @@
 <div class="sheet-backdrop" id="tunerSheet" aria-hidden="true">
   <div class="sheet-panel" role="dialog" aria-label="Tuner">
     <div class="sheet-header">
-      <h2 class="sheet-title">PRESS MECHANISM · 機構と銘柄 · v76</h2>
+      <h2 class="sheet-title">PRESS MECHANISM · 機構と銘柄 · v78</h2>
       <button class="sheet-close" id="closeTuner" type="button">Close</button>
     </div>
     <div class="sheet-tabs">
