@@ -183,7 +183,7 @@
     const ql = q.toLowerCase();
     const list = ql
       ? APP_CATALOG.filter(a => !isAppHidden(a) && ((a.name || '').toLowerCase().includes(ql) || (a.pkg || '').toLowerCase().includes(ql) || (a.cat || '').toLowerCase().includes(ql))).slice(0, 10)
-      : (state.recentApps && state.recentApps.length ? state.recentApps.filter(a => !isAppHidden(a)) : APP_CATALOG.filter(a => !isAppHidden(a)).slice(0, 8));
+      : (state.showRecentApps !== false && state.recentApps && state.recentApps.length ? state.recentApps.filter(a => !isAppHidden(a)) : APP_CATALOG.filter(a => !isAppHidden(a)).slice(0, 8));
 
     if (!list.length) {
       concResults.innerHTML = `<div class="disp-empty">一致するアプリなし（EnterでWeb検索 / 先頭に + でメモ追記 / = で計算）</div>`;
@@ -235,6 +235,27 @@
   document.getElementById('btnConcordance')?.addEventListener('click', (e) => { e.stopPropagation(); openConcordance(); });
   document.getElementById('closeConcordance')?.addEventListener('click', closeConcordance);
   concOverlay?.addEventListener('click', (e) => { if (e.target === concOverlay) closeConcordance(); });
+  (() => {
+    if (!concOverlay) return;
+    let cSwipe = null;
+    concOverlay.addEventListener('touchstart', (e) => {
+      if (!concOverlay.classList.contains('is-open') || e.touches.length !== 1) { cSwipe = null; return; }
+      const t = e.touches[0];
+      cSwipe = { x: t.clientX, y: t.clientY, dx: 0, dy: 0, t0: Date.now() };
+    }, { passive: true });
+    concOverlay.addEventListener('touchmove', (e) => {
+      if (!cSwipe || e.touches.length !== 1) return;
+      cSwipe.dx = e.touches[0].clientX - cSwipe.x;
+      cSwipe.dy = e.touches[0].clientY - cSwipe.y;
+    }, { passive: true });
+    concOverlay.addEventListener('touchend', () => {
+      if (!cSwipe) return;
+      const s = cSwipe; cSwipe = null;
+      const dt = Date.now() - s.t0;
+      if (s.dy < -48 && Math.abs(s.dy) > Math.abs(s.dx) * 1.15 && dt < 480) closeConcordance();
+    }, { passive: true });
+    concOverlay.addEventListener('touchcancel', () => { cSwipe = null; }, { passive: true });
+  })();
   concInput?.addEventListener('input', (e) => renderConcordanceList(e.target.value));
   concInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { closeConcordance(); return; }
@@ -342,9 +363,7 @@
   }
 
   (() => {
-    const sheet = document.getElementById('appCtxSheet');
     document.getElementById('closeAppCtx')?.addEventListener('click', closeAllSheets);
-    sheet?.addEventListener('click', (e) => { if (e.target === sheet) closeAllSheets(); });
 
     const moveCtxItem = (delta) => {
       if (!_appCtxTarget) return;
@@ -462,9 +481,6 @@
     });
 
     document.getElementById('closeHiddenApps')?.addEventListener('click', closeAllSheets);
-    document.getElementById('hiddenAppsSheet')?.addEventListener('click', (e) => {
-      if (e.target === e.currentTarget) closeAllSheets();
-    });
 
     document.getElementById('btnCtxAppInfo')?.addEventListener('click', () => {
       if (!_appCtxTarget || !_appCtxTarget.itemPkg) return;
@@ -859,9 +875,6 @@
       openSealSetupSheet(item, itemPkg);
     });
     document.getElementById('closeSealSetup')?.addEventListener('click', closeAllSheets);
-    document.getElementById('sealSetupSheet')?.addEventListener('click', (e) => {
-      if (e.target && e.target.id === 'sealSetupSheet') closeAllSheets();
-    });
     document.querySelectorAll('#segSealHours .seg-btn').forEach(b => {
       b.addEventListener('click', () => {
         _sealSelectedHours = Math.max(1, Math.min(MAX_SEAL_HOURS, Number(b.dataset.hours) || 3));
@@ -895,9 +908,6 @@
     });
 
     document.getElementById('closeUnseal')?.addEventListener('click', closeAllSheets);
-    document.getElementById('unsealSheet')?.addEventListener('click', (e) => {
-      if (e.target && e.target.id === 'unsealSheet') closeAllSheets();
-    });
     const keyIn = document.getElementById('unsealKeyInput');
     const btnOk = document.getElementById('btnConfirmUnseal');
     if (keyIn) {
@@ -1047,9 +1057,6 @@
 
   (() => {
     document.getElementById('closeShareIntake')?.addEventListener('click', closeAllSheets);
-    document.getElementById('shareIntakeSheet')?.addEventListener('click', (e) => {
-      if (e.target && e.target.id === 'shareIntakeSheet') closeAllSheets();
-    });
     const readShareInputs = () => ({
       title: (document.getElementById('shareInTitle')?.value || '').trim(),
       text: (document.getElementById('shareInText')?.value || '').trim(),
@@ -1097,9 +1104,6 @@
     });
 
     document.getElementById('closeScrapbook')?.addEventListener('click', closeAllSheets);
-    document.getElementById('scrapbookSheet')?.addEventListener('click', (e) => {
-      if (e.target && e.target.id === 'scrapbookSheet') closeAllSheets();
-    });
     document.getElementById('btnOpenScrapbook')?.addEventListener('click', () => {
       renderScrapbookList();
       openSheet('scrapbookSheet');

@@ -215,10 +215,12 @@
       if (!raw) return;
       const cached = JSON.parse(raw);
       if (Array.isArray(cached) && cached.length) {
+        const ovs = (state.appOverrides && typeof state.appOverrides === 'object') ? state.appOverrides : {};
+        const appliedCached = cached.map(a => (a && a.pkg && ovs[a.pkg]) ? { ...a, ...ovs[a.pkg], pkg: a.pkg } : a);
         const defaultWebIds = new Set(DEFAULT_APP_CATALOG.map(a => a.id));
         const customUserApps = APP_CATALOG.filter(a => !a.pkg && !defaultWebIds.has(a.id));
         APP_CATALOG.length = 0;
-        APP_CATALOG.push(...customUserApps, ...cached);
+        APP_CATALOG.push(...customUserApps, ...appliedCached);
         _lastNativePkgSig = cached.map(a => a.pkg || a.id).join('|');
       }
     } catch (_) {}
@@ -236,9 +238,11 @@
           return;
         }
         _lastNativePkgSig = nextSig;
+        const ovs = (state.appOverrides && typeof state.appOverrides === 'object') ? state.appOverrides : {};
+        const appliedNative = nativeApps.map(a => (a && a.pkg && ovs[a.pkg]) ? { ...a, ...ovs[a.pkg], pkg: a.pkg } : a);
         const defaultWebIds = new Set(DEFAULT_APP_CATALOG.map(a => a.id));
         const customUserApps = APP_CATALOG.filter(a => !a.pkg && !defaultWebIds.has(a.id));
-        const merged = [...customUserApps, ...nativeApps];
+        const merged = [...customUserApps, ...appliedNative];
         APP_CATALOG.length = 0;
         merged.forEach(a => APP_CATALOG.push(a));
         _androidAppsLoaded = true;
@@ -2542,8 +2546,10 @@
             const hrText = hasLive
               ? (sp.hr >= 24 ? 'NOW · 実測観測' : `-${24 - sp.hr}h · 実測観測`)
               : `${String(sp.hr).padStart(2, '0')}:00 OBSERVATION`;
-            document.getElementById('baroHrLbl').textContent = hrText;
-            document.getElementById('baroValLbl').textContent = `${sp.temp.toFixed(1)}°C · ${sp.hpa.toFixed(1)} hPa`;
+            const hrEl = document.getElementById('baroHrLbl');
+            const valEl = document.getElementById('baroValLbl');
+            if (hrEl) hrEl.textContent = hrText;
+            if (valEl) valEl.textContent = `${sp.temp.toFixed(1)}°C · ${sp.hpa.toFixed(1)} hPa`;
           };
           updateScrub(0.75);
           let dragging = false, lastHr = -1;
@@ -4948,7 +4954,7 @@
 
 
   document.getElementById('btnUp').addEventListener('click', () => goUpLevel());
-  document.getElementById('btnIndex').addEventListener('click', openIndexSheet);
+  document.getElementById('btnIndex').addEventListener('click', () => openIndexSheet('apps'));
   (() => {
     const bEdit = document.getElementById('btnEdit');
     if (!bEdit) return;
@@ -5892,12 +5898,6 @@
   document.querySelectorAll('#ledgerAddGrid .ledger-add-btn').forEach(btn => {
     btn.addEventListener('click', () => addModuleToCurrentBoard(btn.dataset.addType));
   });
-  const btnAddChildPortal = document.getElementById('btnAddChildPortal');
-  if (btnAddChildPortal) {
-    btnAddChildPortal.addEventListener('click', () => {
-      addModuleToCurrentBoard('portal');
-    });
-  }
 
 
   // =========================================================
@@ -5932,7 +5932,7 @@
     document.getElementById('aeCat').value = existing ? (existing.cat || '') : 'Web';
     document.getElementById('aeUrl').value = existing ? (existing.url || '') : 'https://';
     if (title) title.textContent = existing ? `「${existing.name}」の編集` : '新規マイアプリを追加';
-    if (delBtn) delBtn.style.display = existing ? '' : 'none';
+    if (delBtn) delBtn.style.display = (existing && !existing.pkg) ? '' : 'none';
     if (panel) panel.classList.add('is-open');
   }
 
@@ -5954,6 +5954,10 @@
       const target = APP_CATALOG.find(a => a.id === editingAppId);
       if (target) {
         target.glyph = glyph; target.name = name; target.cat = cat; target.url = url;
+        if (target.pkg) {
+          if (!state.appOverrides || typeof state.appOverrides !== 'object') state.appOverrides = {};
+          state.appOverrides[target.pkg] = { glyph, name, cat };
+        }
         syncAppToShelves(target);
       }
     } else {
@@ -6064,22 +6068,26 @@
     showToast(state.autoFolioSchedule ? '表紙の時間帯自動切替をONにしました（朝/昼/夜で着地面を自動切替）' : '表紙の時間帯自動切替をOFFにしました');
   });
 
-  // JSON Backup & Restore (v31: Full round-trip + Pre-write schema validation)
+  // JSON Backup & Restore (v76: Full round-trip + Pre-write schema validation)
   function buildMeridianBackupPayload() {
     return {
       app: 'THE_MERIDIAN_GAZETTE',
-      version: 'v65',
+      version: 'v76',
       exportedAt: new Date().toISOString(),
       data: {
         depth: state.depth, density: state.density, boardDensities: state.boardDensities, boardCoreModes: state.boardCoreModes, boardCoreRatios: state.boardCoreRatios, editionPresets: state.editionPresets,
-        recentApps: state.recentApps || [], indexAutoFocus: Boolean(state.indexAutoFocus), homeResetToFirst: state.homeResetToFirst !== false,
-        mech: state.mech, rollSteps: state.rollSteps, edition: state.edition, font: state.font, substrate: state.substrate, bleed: state.bleed,
+        recentApps: state.recentApps || [], showRecentApps: state.showRecentApps !== false, immersiveNav: Boolean(state.immersiveNav), dockPosition: state.dockPosition || 'auto',
+        indexAutoFocus: Boolean(state.indexAutoFocus), homeResetToFirst: state.homeResetToFirst !== false,
+        mech: state.mech, rollSteps: state.rollSteps, waveMs: state.waveMs, edition: state.edition, font: state.font, substrate: state.substrate, tileOpacity: state.tileOpacity, bleed: state.bleed, sfx: state.sfx,
         nativeIcons: state.nativeIcons, shelfStyle: state.shelfStyle, deletedFolios: state.deletedFolios, extraFolios: state.extraFolios,
         folioOrder: state.folioOrder, hiddenFolios: state.hiddenFolios, homeFolio: state.homeFolio, folioTitles: state.folioTitles,
         autoFolioSchedule: Boolean(state.autoFolioSchedule), homeFolioMorning: state.homeFolioMorning, homeFolioDay: state.homeFolioDay, homeFolioNight: state.homeFolioNight,
         darkDimMedia: state.darkDimMedia !== false, editLongPressOnly: Boolean(state.editLongPressOnly),
-        agentWire: state.agentWire || null, appUsage: state.appUsage || {}, scrapbook: state.scrapbook || [],
-        shell: state.shell, layouts: state.layouts, customApps: state.customApps
+        agentWire: state.agentWire || null, appUsage: state.appUsage || {}, appOverrides: state.appOverrides || {}, subFolioRedirects: state.subFolioRedirects || {},
+        hiddenApps: state.hiddenApps || [], bookmarks: state.bookmarks || [], lastBriefDate: state.lastBriefDate || '', morningBriefEnabled: state.morningBriefEnabled !== false,
+        scrapbook: (state.scrapbook || []).slice(0, 80), sealedApps: (state.sealedApps || []).filter(x => x && typeof x.until === 'number' && x.until > Date.now()),
+        rssLastDailyDate: state.rssLastDailyDate || '', liveWeather: state.liveWeather || null,
+        shell: state.shell, layouts: state.layouts, apps: APP_CATALOG
       }
     };
   }
@@ -6113,19 +6121,6 @@
   const btnBackupJson = document.getElementById('btnBackupJson');
   if (btnBackupJson) btnBackupJson.addEventListener('click', () => {
     const payload = buildMeridianBackupPayload();
-    const _unusedLegacy = {
-      app: 'THE_MERIDIAN_GAZETTE',
-      version: 'v65',
-      exportedAt: new Date().toISOString(),
-      data: {
-        depth: state.depth, density: state.density, boardDensities: state.boardDensities, boardCoreModes: state.boardCoreModes, boardCoreRatios: state.boardCoreRatios, editionPresets: state.editionPresets,
-        recentApps: state.recentApps || [], indexAutoFocus: Boolean(state.indexAutoFocus), homeResetToFirst: state.homeResetToFirst !== false,
-        mech: state.mech, rollSteps: state.rollSteps, waveMs: state.waveMs,
-        edition: state.edition, font: state.font, substrate: state.substrate,
-        tileOpacity: state.tileOpacity, bleed: state.bleed, sfx: state.sfx,
-        shell: state.shell, layouts: state.layouts, apps: APP_CATALOG, liveWeather: state.liveWeather || null
-      }
-    };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -6185,13 +6180,43 @@
           if (typeof d.tileOpacity === 'number' && Number.isFinite(d.tileOpacity)) state.tileOpacity = d.tileOpacity;
           if (typeof d.bleed === 'number' && Number.isFinite(d.bleed)) state.bleed = d.bleed;
           if (typeof d.sfx === 'boolean') state.sfx = d.sfx;
+          if (typeof d.nativeIcons === 'boolean') state.nativeIcons = d.nativeIcons;
+          if (typeof d.shelfStyle === 'string' && ['medallion','hatching','dropcap','classifieds','classic'].includes(d.shelfStyle)) state.shelfStyle = d.shelfStyle;
+          if (Array.isArray(d.deletedFolios)) state.deletedFolios = d.deletedFolios.filter(n => typeof n === 'number' && n > 0);
+          if (Array.isArray(d.extraFolios)) state.extraFolios = d.extraFolios.filter(n => typeof n === 'number' && n > 0);
+          if (Array.isArray(d.folioOrder)) state.folioOrder = d.folioOrder.filter(n => typeof n === 'number' && n >= 0);
+          if (Array.isArray(d.hiddenFolios)) state.hiddenFolios = d.hiddenFolios.filter(n => typeof n === 'number' && n >= 0);
+          if (typeof d.homeFolio === 'number' && d.homeFolio >= 0) state.homeFolio = Math.floor(d.homeFolio);
+          if (d.folioTitles && typeof d.folioTitles === 'object' && !Array.isArray(d.folioTitles)) state.folioTitles = d.folioTitles;
+          if (typeof d.autoFolioSchedule === 'boolean') state.autoFolioSchedule = d.autoFolioSchedule;
+          if (typeof d.homeFolioMorning === 'number' && d.homeFolioMorning >= 0) state.homeFolioMorning = Math.floor(d.homeFolioMorning);
+          if (typeof d.homeFolioDay === 'number' && d.homeFolioDay >= 0) state.homeFolioDay = Math.floor(d.homeFolioDay);
+          if (typeof d.homeFolioNight === 'number' && d.homeFolioNight >= 0) state.homeFolioNight = Math.floor(d.homeFolioNight);
+          if (typeof d.darkDimMedia === 'boolean') state.darkDimMedia = d.darkDimMedia;
+          if (typeof d.editLongPressOnly === 'boolean') state.editLongPressOnly = d.editLongPressOnly;
+          if (typeof d.showRecentApps === 'boolean') state.showRecentApps = d.showRecentApps;
+          if (typeof d.immersiveNav === 'boolean') state.immersiveNav = d.immersiveNav;
+          if (typeof d.dockPosition === 'string' && ['auto', 'side', 'bottom'].includes(d.dockPosition)) state.dockPosition = d.dockPosition;
+          if (d.agentWire && typeof d.agentWire === 'object' && !Array.isArray(d.agentWire)) state.agentWire = d.agentWire;
+          if (d.appUsage && typeof d.appUsage === 'object' && !Array.isArray(d.appUsage)) state.appUsage = d.appUsage;
+          if (d.appOverrides && typeof d.appOverrides === 'object' && !Array.isArray(d.appOverrides)) state.appOverrides = d.appOverrides;
+          if (d.subFolioRedirects && typeof d.subFolioRedirects === 'object' && !Array.isArray(d.subFolioRedirects)) state.subFolioRedirects = d.subFolioRedirects;
+          if (Array.isArray(d.hiddenApps)) state.hiddenApps = d.hiddenApps.filter(x => typeof x === 'string' && x.trim());
+          if (Array.isArray(d.bookmarks)) state.bookmarks = d.bookmarks.filter(b => b && typeof b.depth === 'number' && Array.isArray(b.stack)).slice(0, 3);
+          if (typeof d.lastBriefDate === 'string') state.lastBriefDate = d.lastBriefDate;
+          if (typeof d.morningBriefEnabled === 'boolean') state.morningBriefEnabled = d.morningBriefEnabled;
+          if (Array.isArray(d.scrapbook)) state.scrapbook = d.scrapbook.filter(x => x && (x.text || x.url)).slice(0, 80);
+          if (Array.isArray(d.sealedApps)) state.sealedApps = d.sealedApps.filter(x => x && x.key && typeof x.until === 'number' && x.until > Date.now());
+          if (typeof d.rssLastDailyDate === 'string') state.rssLastDailyDate = d.rssLastDailyDate;
           if (d.shell && typeof d.shell === 'object' && !Array.isArray(d.shell)) state.shell = { ...state.shell, ...d.shell };
           state.layouts = d.layouts;
           if (Array.isArray(d.apps) && d.apps.length) APP_CATALOG = d.apps.map(a => ({ ...a }));
           if (d.liveWeather && typeof d.liveWeather === 'object') state.liveWeather = d.liveWeather;
           state.boardStack = [];
+          folioCacheRev++;
           migrateShelfUrls();
           saveState(); syncVisualTheme(); syncShellChrome(); renderBackingSubstrate(); renderBoard(false);
+          if (typeof renderHiddenAppsRestoreList === 'function') renderHiddenAppsRestoreList();
           closeAllSheets();
           showToast('JSONバックアップから紙面・設定を安全に復元しました');
         } catch (err) {

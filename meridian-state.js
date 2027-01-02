@@ -160,6 +160,7 @@
     flatMigratedV63: false,
     agentWire: null,
     appUsage: {},
+    appOverrides: {},
     subFolioRedirects: {},
     indexFocusMigratedV67: false,
     autoFolioSchedule: false,
@@ -193,6 +194,7 @@
       if (typeof p.flatMigratedV63 === 'boolean') state.flatMigratedV63 = p.flatMigratedV63;
       if (p.agentWire && typeof p.agentWire === 'object') state.agentWire = p.agentWire;
       if (p.appUsage && typeof p.appUsage === 'object') state.appUsage = p.appUsage;
+      if (p.appOverrides && typeof p.appOverrides === 'object' && !Array.isArray(p.appOverrides)) state.appOverrides = p.appOverrides;
       if (p.subFolioRedirects && typeof p.subFolioRedirects === 'object') state.subFolioRedirects = p.subFolioRedirects;
       if (typeof p.indexFocusMigratedV67 === 'boolean') state.indexFocusMigratedV67 = p.indexFocusMigratedV67;
 
@@ -686,6 +688,7 @@
         rssLastDailyDate: state.rssLastDailyDate || '',
         agentWire: state.agentWire || null,
         appUsage: state.appUsage || {},
+        appOverrides: state.appOverrides || {},
         subFolioRedirects: state.subFolioRedirects || {},
         indexFocusMigratedV67: Boolean(state.indexFocusMigratedV67),
         hiddenApps: state.hiddenApps || [],
